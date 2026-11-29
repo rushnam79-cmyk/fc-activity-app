@@ -2298,6 +2298,110 @@ async function covCardShare(){
 if(VIEWS.fam){const _f9=VIEWS.fam; VIEWS.fam=function(){_f9(); const i=S.customers.findIndex(c=>c.name===FAMQ); const card=[...document.querySelectorAll("#main .card")].find(x=>x.querySelector("select"));
   if(i>=0&&card&&S.crmCov&&S.crmCov[FAMQ]){const s=card.querySelector(".row"); if(s)s.insertAdjacentHTML("beforeend",`<button class="b" onclick="covCardOpen(${i})">🖼 이 고객 카톡 카드</button>`);}};}
 /*ADDONMORE3_END*/
+/*ADDONMORE4_START*/
+/* ================= ⑩ 단장 주간 리포트 자동 작성 (2026-11-30) =================
+ * 서버판 단장·팀장 [주간 리포트] 메뉴: fc_summary + org_summary(이번 기간·직전 기간)로
+ *  ① 단체방에 올릴 리포트(지점 숫자·지난 기간 대비·칭찬할 직원·다음 주 함께 할 것)와
+ *  ② 단장 메모(확인할 직원과 이유)를 카톡에 붙여넣을 글로 만든다. 글은 고쳐서 복사할 수 있다. 고객 정보는 쓰지 않는다. */
+let WR={period:"last", head:""};
+function wrRange(p){
+  const t=today(), ws=weekStart(t), d=(x,n)=>{const y=new Date(x);y.setDate(y.getDate()+n);return y;};
+  if(p==="this")return [fmt(ws),fmt(t),fmt(d(ws,-7)),fmt(d(t,-7)),"이번 주(오늘까지)"];
+  if(p==="month"){const ms=new Date(t.getFullYear(),t.getMonth(),1), pms=new Date(t.getFullYear(),t.getMonth()-1,1), pme=new Date(pms.getFullYear(),pms.getMonth(),Math.min(t.getDate(),new Date(t.getFullYear(),t.getMonth(),0).getDate()));
+    return [fmt(ms),fmt(t),fmt(pms),fmt(pme),"이번 달(오늘까지)"];}
+  return [fmt(d(ws,-7)),fmt(d(ws,-1)),fmt(d(ws,-14)),fmt(d(ws,-8)),"지난 주"];
+}
+async function wrLoad(from,to){
+  const [fcs,org]=await Promise.all([rpc("fc_summary",{d_from:from,d_to:to}),rpc("org_summary",{d_from:from,d_to:to,p_late:"09:00"})]);
+  const o={}; (org||[]).forEach(x=>o[x.fc_id]=x);
+  const rows=(fcs||[]).filter(f=>f.role==="fc").map(f=>{const g=o[f.fc_id]||{}; return {name:f.name||f.emp_no,team:f.team||"",contacts:+f.contacts||0,ok:+f.ok||0,meetings:+f.meetings||0,reports:+f.reports||0,
+    contracts:+g.contracts||0,premium:+g.premium||0,attend:+g.attend_days||0,late:+g.late_days||0,ret:+g.return_days||0};});
+  const sum=k=>rows.reduce((a,r)=>a+r[k],0), bd=bizDays(from,to), N=rows.length||1;
+  const T={n:rows.length,bd,contacts:sum("contacts"),ok:sum("ok"),meetings:sum("meetings"),reports:sum("reports"),contracts:sum("contracts"),premium:sum("premium"),attend:sum("attend"),late:sum("late"),ret:sum("ret")};
+  T.attRate=Math.round(T.attend/(N*bd)*100); T.retRate=T.attend?Math.round(T.ret/T.attend*100):0; T.okRate=T.contacts?Math.round(T.ok/T.contacts*100):0;
+  return {rows,T};
+}
+const md=s=>{const d=pd(s);return `${d.getMonth()+1}/${d.getDate()}(${"일월화수목금토"[d.getDay()]})`;};
+let WR_CMP=true; // 비교 기간에 기록이 없으면 증감 표시를 하지 않음
+function delta(a,b,unit){if(!WR_CMP)return ""; const v=a-b; if(!b&&!a)return ""; return v===0?" (지난 기간과 같음)":` (${v>0?"▲":"▼"}${Math.abs(v).toLocaleString()}${unit||""})`;}
+function wrFocus(T){ // 다음 주 함께 할 것: 지점 전체 흐름에서 가장 약한 단계 + 기본 습관
+  const R={ok:T.contacts?T.ok/T.contacts:1, meet:T.ok?T.meetings/T.ok:1, rep:T.meetings?T.reports/T.meetings:1, ctr:T.meetings?T.contracts/T.meetings:1};
+  const cand=[["ok",R.ok,0.5,"응답률 올리기 — 전화 전에 '보장 점검 문자'를 먼저 보내고, 점심·저녁 시간대에도 연락해 보기"],
+    ["meet",R.meet,0.4,"응답 뒤 미팅 연결 — 통화 끝에 '5분 보장 점검, 언제가 편하세요?'처럼 선택지로 약속 잡기(롤플레잉 연습)"],
+    ["rep",R.rep,0.5,"미팅 때 리포트 남기기 — 고객용 요약지·카톡 보장 카드를 꼭 전달하고 [리포트 전달] 체크"],
+    ["ctr",R.ctr,0.15,"클로징 — 보완 1순위 하나에 집중하고 '이번 주/다음 주' 선택지로 다음 약속까지 정하기"]];
+  const weak=cand.map(c=>[...c,c[1]/c[2]]).filter(c=>c[4]<1).sort((a,b)=>a[4]-b[4]);
+  const out=[]; if(weak[0])out.push(weak[0][3]); else out.push("지금 흐름 유지 — 오늘의 명단 위에서부터 꾸준히, 계약·보험금 수령 고객에게 소개 부탁하기");
+  if(T.n&&T.contacts<T.n*T.bd*3)out.push("하루 연락 5명 — 아침 출근 후 오늘의 명단 위 5명부터"); // 1인 하루 평균 3건 미만
+  if(T.retRate<70)out.push("하루 마감 습관 — 마칠 때 [귀점]과 [업적 저장] 함께 누르기");
+  return out.slice(0,3);
+}
+function wrText(P,C,pr,label){
+  const T=C.T, Pt=P.T, top=(k,n)=>C.rows.filter(r=>r[k]>0).sort((a,b)=>b[k]-a[k]).slice(0,n);
+  const ctr=top("contracts",5), con=top("contacts",3), full=C.rows.filter(r=>r.attend>=T.bd&&r.late===0);
+  const head=WR.head||"우리 지점";
+  const L=[`[${head} ${label} 리포트] ${md(pr[0])}~${md(pr[1])}`,"",`📊 ${label} 우리 지점 (직원 ${T.n}명)`,
+    `· 출근률 ${T.attRate}%${delta(T.attRate,Pt.attRate,"%p")} · 귀점 등록 ${T.retRate}%`,
+    `· 고객 연락 ${T.contacts.toLocaleString()}건${delta(T.contacts,Pt.contacts,"건")} · 응답률 ${T.okRate}%`,
+    `· 미팅 ${T.meetings.toLocaleString()}건${delta(T.meetings,Pt.meetings,"건")} · 리포트 전달 ${T.reports.toLocaleString()}건`,
+    `· 계약 ${T.contracts}건${delta(T.contracts,Pt.contracts,"건")} · 월납 보험료 ${T.premium.toLocaleString()}만원${delta(T.premium,Pt.premium,"만원")}`,"",
+    "🏆 칭찬합니다"];
+  if(ctr.length)L.push(`· 계약: ${ctr.map(r=>`${r.name}(${r.contracts}건)`).join(", ")}`);
+  if(con.length)L.push(`· 고객 연락 최다: ${con.map(r=>`${r.name}(${r.contacts}건)`).join(", ")}`);
+  if(full.length)L.push(`· 지각 없이 개근: ${full.length}명${full.length<=8?` (${full.map(r=>r.name).join(", ")})`:""}`);
+  if(!ctr.length&&!con.length&&!full.length)L.push("· 이번 기간 기록이 아직 적습니다. 버튼 기록부터 함께 챙겨요!");
+  const mon=WR.period==="month";
+  L.push("",mon?"🎯 앞으로 함께 할 것":"🎯 다음 주 함께 할 것",...wrFocus(T).map(x=>"· "+x),"",mon?"이번 달도 수고 많으셨습니다! 💪":"한 주 수고 많으셨습니다! 💪");
+  return L.join("\n");
+}
+function wrMemo(C,pr){
+  const T=C.T, R=C.rows, avgC=T.contacts/Math.max(1,R.length);
+  const L=[`[단장 메모 · 비공개] ${md(pr[0])}~${md(pr[1])} 확인할 직원`];
+  const add=(t,arr)=>{if(arr.length)L.push(`· ${t}: ${arr.slice(0,10).join(", ")}${arr.length>10?` 외 ${arr.length-10}명`:""}`);};
+  add("기록 없음",R.filter(r=>r.contacts===0).map(r=>r.name));
+  add("연락 적음(평균의 절반 미만)",R.filter(r=>r.contacts>0&&r.contacts<avgC*0.5).map(r=>`${r.name}(${r.contacts}건)`));
+  add("출근 적음",R.filter(r=>r.attend<T.bd*0.6).map(r=>`${r.name}(${r.attend}/${T.bd}일)`));
+  add("지각 3일 이상",R.filter(r=>r.late>=3).map(r=>`${r.name}(${r.late}일)`));
+  add("귀점 50% 미만",R.filter(r=>r.attend>=3&&r.ret/r.attend<0.5).map(r=>`${r.name}(${r.ret}/${r.attend}일)`));
+  add("연락 많은데 계약 0",R.filter(r=>r.contacts>=15&&r.contracts===0).map(r=>`${r.name}(연락 ${r.contacts})`));
+  if(L.length===1)L.push("· 특별히 확인할 직원이 없습니다 👍");
+  L.push("","→ 1:1 코칭 멘트는 [조직관리]·[전환율] 화면의 [코칭 멘트] 버튼으로 복사하세요.");
+  return L.join("\n");
+}
+async function vWeekly(){
+  const pr=wrRange(WR.period), label=pr[4];
+  const PT=[["last","지난 주"],["this","이번 주"],["month","이번 달"]];
+  $("#main").innerHTML=`<div class="row" style="margin-bottom:8px"><h2 style="margin:0">📝 주간 리포트 자동 작성</h2><span class="small">${esc(pr[0])} ~ ${esc(pr[1])} · 비교: ${esc(pr[2])} ~ ${esc(pr[3])} (기록이 없으면 비교 생략)</span><span style="flex:1"></span>
+    ${PT.map(([k,n])=>`<button class="chip ${WR.period===k?"on":""}" onclick="WR.period='${k}';render()">${n}</button>`).join("")}</div>
+   <div class="row small" style="margin-bottom:8px;gap:6px">리포트 제목에 쓸 이름 <input id="wr-head" value="${esc(WR.head||"우리 지점")}" style="width:160px" onchange="WR.head=this.value.trim();try{localStorage.setItem('fcapp.wrhead',WR.head)}catch(e){};render()"></div>
+   <div id="wr-body"><div class="card empty">불러오는 중…</div></div>`;
+  let C,P; try{[C,P]=await Promise.all([wrLoad(pr[0],pr[1]),wrLoad(pr[2],pr[3])]);}
+  catch(e){$("#wr-body").innerHTML=`<div class="card empty">불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.</div>`;return;}
+  if(page!=="weekly")return;
+  WR_CMP=(P.T.contacts+P.T.attend)>0;
+  const teams={}; C.rows.forEach(r=>{const t=teams[r.team||"(팀 없음)"]=teams[r.team||"(팀 없음)"]||{n:0,contacts:0,meetings:0,contracts:0,premium:0,attend:0}; t.n++; ["contacts","meetings","contracts","premium","attend"].forEach(k=>t[k]+=r[k]);});
+  $("#wr-body").innerHTML=`<div class="grid g4" style="margin-bottom:10px">
+     <div class="stat"><b>${C.T.attRate}%</b><span>출근률${delta(C.T.attRate,P.T.attRate,"%p")}</span></div>
+     <div class="stat"><b>${C.T.contacts.toLocaleString()}</b><span>고객 연락${delta(C.T.contacts,P.T.contacts)}</span></div>
+     <div class="stat"><b>${C.T.contracts}건</b><span>계약${delta(C.T.contracts,P.T.contracts)}</span></div>
+     <div class="stat"><b>${C.T.premium.toLocaleString()}만</b><span>월납 보험료${delta(C.T.premium,P.T.premium)}</span></div></div>
+   <div class="card" style="border-left:5px solid #2e7d32"><b>📣 단체방에 올릴 리포트</b> <span class="small">(고쳐서 복사할 수 있습니다 · 칭찬 위주, 부족한 직원 이름은 넣지 않음)</span>
+    <textarea id="wr-text" rows="18" style="width:100%;margin-top:8px;font-size:14px;line-height:1.6">${esc(wrText(P,C,pr,label))}</textarea>
+    <div class="row" style="margin-top:6px"><button class="b pri" onclick="copy($('#wr-text').value)">📋 리포트 복사</button></div></div>
+   <div class="card" style="border-left:5px solid #c62828"><b>🔒 단장 메모 (단체방에 올리지 마세요)</b>
+    <textarea id="wr-memo" rows="9" style="width:100%;margin-top:8px;font-size:14px;line-height:1.6">${esc(wrMemo(C,pr))}</textarea>
+    <div class="row" style="margin-top:6px"><button class="b" onclick="copy($('#wr-memo').value)">📋 메모 복사</button></div></div>
+   <div class="card"><b>팀별 요약</b><div class="tw" style="margin-top:8px"><table><tr><th>팀</th><th>인원</th><th>출근률</th><th>연락</th><th>미팅</th><th>계약</th><th>월납 보험료</th></tr>
+    ${Object.entries(teams).sort((a,b)=>a[0].localeCompare(b[0])).map(([t,v])=>`<tr><td>${esc(t)}</td><td>${v.n}</td><td>${Math.round(v.attend/(v.n*C.T.bd)*100)}%</td><td>${v.contacts}</td><td>${v.meetings}</td><td>${v.contracts}</td><td>${v.premium.toLocaleString()}만</td></tr>`).join("")}</table></div></div>`;
+}
+if(typeof SERVER!=="undefined"){
+  try{WR.head=localStorage.getItem("fcapp.wrhead")||"";}catch(e){}
+  VIEWS.weekly=vWeekly;
+  if(typeof enter==="function"){const _e10=enter; enter=async function(){const r=await _e10.apply(this,arguments);
+    if(ME&&ME.role!=="fc"&&!PAGES.some(p=>p[0]==="weekly")){const i=PAGES.findIndex(p=>p[0]==="funnel"); PAGES.splice(i>=0?i+1:PAGES.length,0,["weekly","주간 리포트"]); nav();}
+    return r;};}
+}
+/*ADDONMORE4_END*/
 boot();
 </script>
 </body>
