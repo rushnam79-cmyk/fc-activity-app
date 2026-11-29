@@ -2187,6 +2187,117 @@ if(typeof SERVER!=="undefined"){
     return r;};}
 }
 /*ADDONMORE2_END*/
+/*ADDONMORE3_START*/
+/* ================= ⑧ 실제 거절로 롤플레잉 · ⑨ 카톡용 보장 점검 카드 (2026-11-30) =================
+ * ⑧ 고객 카드의 [🙅 거절…]로 거절 사유를 한 번에 기록(통화 × + 사유). [롤플레잉] 맨 위에 '내가 실제로 받은 거절 Top 5'와
+ *    그 거절로 바로 연습하기. 사유는 이 기기에만 저장(서버에는 기존처럼 통화 × 숫자만).
+ * ⑨ 보장분석(S.crmCov)을 휴대폰 화면 한 장(1080×1350) 그림으로 — 저장하거나 휴대폰 공유로 카톡에 바로 보냄. 서버로 보내지 않음. */
+const REFUSE=[["busy","바빠요 / 나중에"],["noneed","괜찮아요, 필요 없어요"],["has_planner","담당 설계사가 따로 있어요"],["burden","보험료가 부담돼요"],["wary","보험 파는 전화죠?"],["think","생각해 볼게요 / 가족과 상의할게요"],["stop","연락하지 마세요"],["etc","기타"]];
+function refuseOpen(i){
+  const c=S.customers[i]; if(!c)return;
+  $("#modalBox").innerHTML=`<h2>🙅 ${esc(c.name)} · 어떤 거절이었나요?</h2>
+   <p class="small">하나만 누르면 '통화 ×'와 거절 사유가 함께 기록됩니다. 쌓인 거절은 [롤플레잉]에서 연습 순서가 됩니다.</p>
+   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">${REFUSE.map(([k,n])=>`<button class="b" style="padding:12px" onclick="refuseLog(${i},'${k}')">${esc(n)}</button>`).join("")}</div>
+   <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="b" onclick="closeModal()">취소</button></div>`;
+  $("#modal").style.display="flex";
+}
+function refuseLog(i,k){
+  const c=S.customers[i]; if(!c)return; const n=(REFUSE.find(x=>x[0]===k)||[k,k])[1];
+  const l=addLog({name:c.name,method:"통화",result:"X",refuse:k,memo:"거절: "+n});
+  closeModal(); toast(`${c.name} · 거절(${n}) 기록됨`,()=>{(typeof removeLog==="function"?removeLog(l.id):(S.logs=S.logs.filter(x=>x.id!==l.id),save()));render();}); render();
+}
+function refuseTop(days){
+  const T=today(), cnt={}; let tot=0;
+  S.logs.forEach(l=>{if(!l.refuse)return; const d=pd(l.date); if(!d||dayDiff(T,d)>(days||90))return; cnt[l.refuse]=(cnt[l.refuse]||0)+1; tot++;});
+  return {tot,list:Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,5)};
+}
+(function(){
+  const _c9=card;
+  card=function(c,n){
+    let h=_c9(c,n);
+    h=h.replace(`<button class="b no" onclick="quick(${c.i},'통화','X')">통화 ×(부재)</button>`,`<button class="b no" onclick="quick(${c.i},'통화','X')">통화 ×(부재)</button><button class="b no" onclick="refuseOpen(${c.i})">🙅 거절…</button>`);
+    if(S.crmCov&&S.crmCov[c.name])h=h.replace(`<button class="b" onclick="copyMsg(${c.i})">📋 복사</button>`,`<button class="b" onclick="copyMsg(${c.i})">📋 복사</button><button class="b" onclick="covCardOpen(${c.i})">🖼 카톡 카드</button>`);
+    return h;
+  };
+  const base=vRole; // '← 목록' 버튼이 vRole()을 직접 부르므로 함수 자체를 감싼다
+  vRole=function(){
+    base(); if(RP)return;
+    const r=refuseTop(90), has=new Set(EDU.scenarios.map(s=>s.id)), mx=Math.max(1,...r.list.map(x=>x[1]));
+    const box=document.createElement("div");
+    box.innerHTML=`<div class="card" style="border-left:5px solid #c62828"><b>📌 내가 실제로 받은 거절 Top 5</b> <span class="small">(최근 90일 · ${r.tot}건 · 고객 카드의 [🙅 거절…]로 기록)</span>
+     ${r.list.length?r.list.map(([k,v],i)=>{const nm=(REFUSE.find(x=>x[0]===k)||[k,k])[1];
+       return `<div style="display:flex;align-items:center;gap:8px;margin-top:8px"><b style="width:22px">${i+1}</b><div style="width:190px">${esc(nm)}</div>
+        <div style="flex:1;background:#fdecea;border-radius:6px"><div style="width:${Math.round(v/mx*100)}%;background:#e57373;color:#fff;border-radius:6px;padding:3px 8px;font-size:12.5px">${v}건</div></div>
+        ${has.has(k)?`<button class="b pri" onclick="startRp('${k}')">이 거절로 연습</button>`:`<span class="small" style="width:118px">${k==="stop"?"연락 중단 요청 — 존중하고 기록만":"연습 시나리오 없음"}</span>`}</div>`;}).join("")
+       :`<p class="small" style="margin:6px 0 0">아직 기록된 거절이 없습니다. 오늘의 명단에서 거절을 들으면 [🙅 거절…]을 눌러 사유를 남기세요. 많이 듣는 거절부터 연습할 수 있게 여기에 모입니다.</p>`}</div>`;
+    const h=$("#main h2"); h?h.insertAdjacentElement("afterend",box.firstElementChild):$("#main").prepend(box.firstElementChild);
+  };
+  VIEWS.role=vRole;
+})();
+
+/* ---------- ⑨ 카톡용 보장 점검 카드 ---------- */
+const CARD_CORE=(typeof FAM_COLS!=="undefined")?FAM_COLS:[["일반암 진단",/^일반암진단/],["뇌혈관 진단",/뇌혈관진단|뇌졸중진단/],["심장 진단",/허혈성심장|급성심근경색/],["질병 입원",/^질병입원비/],["질병 수술",/^질병수술/],["질병 사망",/^질병사망/]];
+function covCardData(name){
+  const cv=S.crmCov&&S.crmCov[name]; if(!cv)return null; const items=cv.items||[];
+  let en=0,lk=0,ms=0; items.forEach(it=>{const rec=+it.rec||0,cur=+it.cur||0,v=String(it.v||""); if(/충분/.test(v)||(!v&&rec>0&&cur>=rec))en++; else if(/미가입/.test(v)||(!v&&cur===0))ms++; else lk++;});
+  const core=CARD_CORE.map(([lab,re])=>{let b=null; items.forEach(it=>{const k=String(it.name||"").replace(/\s/g,""); if(re.test(k)){const rec=+it.rec||0,cur=+it.cur||0; if(!b||cur>b.cur)b={cur,rec};}}); return {lab,cur:b?b.cur:0,rec:b?b.rec:0};});
+  const need=items.filter(it=>(+it.rec||0)>(+it.cur||0)).map(it=>({lab:gapLabel(it),add:(+it.rec||0)-(+it.cur||0),core:CORE_RE.test((it.area||"")+(it.name||"")),cur:+it.cur||0,ratio:(+it.cur||0)/(+it.rec||1)}))
+    .sort((a,b)=>(b.core-a.core)||a.ratio-b.ratio||b.add-a.add).slice(0,3);
+  return {name,on:cv.on||"",age:cv.age,gender:cv.gender,en,lk,ms,total:items.length,core,need};
+}
+function covCardDraw(d){
+  const W=1080,H=1350,cv=document.createElement("canvas"); cv.width=W; cv.height=H; const g=cv.getContext("2d");
+  const F=(s,b)=>`${b?"bold ":""}${s}px "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif`;
+  const rr=(x,y,w,h,r,fill)=>{g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath();g.fillStyle=fill;g.fill();};
+  g.fillStyle="#f4f6fa"; g.fillRect(0,0,W,H);
+  const grd=g.createLinearGradient(0,0,W,300); grd.addColorStop(0,"#1f3864"); grd.addColorStop(1,"#2f5597"); g.fillStyle=grd; g.fillRect(0,0,W,300);
+  g.fillStyle="#cfe0ff"; g.font=F(34); g.fillText("보장 점검 카드",64,92);
+  g.fillStyle="#fff"; g.font=F(68,true); g.fillText(`${d.name} 님`,64,180);
+  g.fillStyle="#cfe0ff"; g.font=F(30); g.fillText(`${d.on?"분석 기준일 "+d.on:""}${d.age?"  ·  "+d.age+"세":""}${d.gender?" "+d.gender:""}`,64,240);
+  // 요약 막대
+  rr(48,330,W-96,190,24,"#fff");
+  g.fillStyle="#1d2433"; g.font=F(34,true); g.fillText(`보장 ${d.total}개 중`,84,392);
+  const seg=[["충분",d.en,"#4f7fd6"],["부족",d.lk,"#e8501a"],["미가입",d.ms,"#9aa3b2"]], tot=Math.max(1,d.en+d.lk+d.ms); let x=84; const bw=W-168;
+  seg.forEach(([n,v,c])=>{if(!v)return; const w=Math.max(70,Math.round(bw*v/tot)); g.fillStyle=c; g.fillRect(x,420,Math.min(w,84+bw-x),62); g.fillStyle="#fff"; g.font=F(28,true); g.fillText(`${n} ${v}`,x+14,462); x+=w;});
+  // 핵심 6개
+  rr(48,550,W-96,470,24,"#fff");
+  g.fillStyle="#1d2433"; g.font=F(34,true); g.fillText("핵심 보장 한눈에",84,612);
+  g.font=F(24); g.fillStyle="#7a8397"; g.fillText("(표준 금액 대비, 단위 만원)",380,612);
+  d.core.forEach((c,i)=>{const y=660+i*58, p=c.rec>0?Math.min(1,c.cur/c.rec):(c.cur>0?1:0), col=p>=1?"#2e7d32":p>=0.5?"#ef6c00":"#c62828";
+    g.fillStyle="#1d2433"; g.font=F(30); g.fillText(c.lab,84,y+30);
+    g.fillStyle="#eef1f6"; g.fillRect(310,y+6,440,34); g.fillStyle=col; g.fillRect(310,y+6,Math.max(c.cur>0?8:0,Math.round(440*p)),34);
+    g.fillStyle=col; g.font=F(28,true); g.fillText(c.cur>0?`${Math.round((c.rec>0?c.cur/c.rec:1)*100)}%`:"없음",770,y+33);
+    g.fillStyle="#7a8397"; g.font=F(22); g.fillText(c.rec>0?`${c.cur.toLocaleString()}/${c.rec.toLocaleString()}`:"",870,y+33);});
+  // 먼저 챙길 보장
+  rr(48,1050,W-96,190,24,"#fff8e1");
+  g.fillStyle="#7a5800"; g.font=F(32,true); g.fillText("먼저 챙기면 좋은 보장",84,1104);
+  g.fillStyle="#1d2433"; g.font=F(28);
+  (d.need.length?d.need:[{lab:"부족한 보장이 없습니다 👍",add:0}]).forEach((n,i)=>g.fillText(`${i+1}. ${n.lab}${n.add?`  +${n.add.toLocaleString()}만원`:""}`,84,1150+i*40));
+  g.fillStyle="#55607a"; g.font=F(24); g.fillText(`담당 ${S.set.fc}  ·  가입금액 기준 요약이며, 실제 지급은 약관에 따릅니다.`,64,1300);
+  return cv;
+}
+let CARD9=null;
+function covCardOpen(i){
+  const c=S.customers[i]; const d=c&&covCardData(c.name); if(!d){toast("이 고객은 보장분석이 없습니다");return;}
+  const cv=covCardDraw(d); const url=cv.toDataURL("image/png"); CARD9={cv,name:c.name};
+  const msg=fill("{고객명}님, 가입하신 보험을 한 장으로 정리한 보장 점검 카드입니다. 궁금하신 점은 편하게 물어보세요. - {FC} 드림",c);
+  $("#modalBox").innerHTML=`<h2>🖼 ${esc(c.name)}님 보장 점검 카드</h2>
+   <img src="${url}" alt="보장 점검 카드" style="width:100%;max-width:360px;display:block;margin:8px auto;border:1px solid var(--line);border-radius:10px">
+   <div class="msg" id="card9-msg">${esc(msg)}</div>
+   <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap"><button class="b pri" onclick="covCardShare()">📤 휴대폰으로 공유(카톡)</button><button class="b" onclick="covCardSave()">💾 이미지 저장</button><button class="b" onclick="copy($('#card9-msg').textContent)">📋 함께 보낼 문자</button><button class="b" onclick="closeModal()">닫기</button></div>
+   <p class="small" style="margin:8px 0 0">PC에서는 [이미지 저장] 후 카톡 PC에 끌어다 놓으세요. 그림은 이 기기에서만 만들고 어디에도 올리지 않습니다.</p>`;
+  $("#modal").style.display="flex";
+}
+function covCardBlob(){return new Promise(r=>CARD9.cv.toBlob(r,"image/png"));}
+async function covCardSave(){if(!CARD9)return; const b=await covCardBlob(); const a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download=`보장점검카드_${CARD9.name}_${fmt(today())}.png`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
+async function covCardShare(){
+  if(!CARD9)return; const b=await covCardBlob(), f=new File([b],`보장점검카드_${CARD9.name}.png`,{type:"image/png"});
+  if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f],text:$("#card9-msg").textContent});}catch(e){} }
+  else {toast("이 기기는 바로 공유가 안 됩니다. 이미지를 저장해서 보내 주세요"); covCardSave();}
+}
+if(VIEWS.fam){const _f9=VIEWS.fam; VIEWS.fam=function(){_f9(); const i=S.customers.findIndex(c=>c.name===FAMQ); const card=[...document.querySelectorAll("#main .card")].find(x=>x.querySelector("select"));
+  if(i>=0&&card&&S.crmCov&&S.crmCov[FAMQ]){const s=card.querySelector(".row"); if(s)s.insertAdjacentHTML("beforeend",`<button class="b" onclick="covCardOpen(${i})">🖼 이 고객 카톡 카드</button>`);}};}
+/*ADDONMORE3_END*/
 boot();
 </script>
 </body>
