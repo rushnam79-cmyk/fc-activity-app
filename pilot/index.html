@@ -1606,11 +1606,38 @@ if(typeof covForm==="function"){
     const names=Object.keys(S.crmCov||{}).sort((a,b)=>a.localeCompare(b,"ko"));
     const card=$("#fin-body .card"); if(!card)return;
     const div=document.createElement("div");
-    div.innerHTML=`<div class="row" style="margin-bottom:10px;padding:8px 10px;background:#eef3fb;border-radius:8px"><b>고객관리에서 가져오기</b>
-      ${names.length?`<select id="crm-cust" onchange="crmFill(this.value)"><option value="">고객 선택 (${names.length}명)</option>${names.map(n=>`<option>${esc(n)}</option>`).join("")}</select><span class="small">현재 가입액과 표준(권장)금액이 자동으로 채워집니다</span>`
-      :`<span class="small">불러온 보장분석이 없습니다. '데이터 넣기'에서 고객관리 백업 파일을 먼저 불러오세요.</span>`}</div>`;
+    div.innerHTML=`<div style="margin-bottom:10px;padding:10px 12px;background:#eef3fb;border-radius:8px">
+      <div class="row"><b>① 보장분석 PDF 올리기</b>
+        <label class="b pri" style="cursor:pointer">📄 PDF 파일 선택<input type="file" accept="application/pdf,.pdf" style="display:none" onchange="covPdf(this.files[0]);this.value=''"></label>
+        <span id="crm-pdf-st" class="small">회사 '간편보장분석' PDF를 고르면 금액이 자동으로 채워집니다. 파일은 이 기기 안에서만 읽고 어디로도 보내지 않습니다.</span></div>
+      <div class="row" style="margin-top:8px"><b>② 고객관리에서 가져오기</b>
+      ${names.length?`<select id="crm-cust" onchange="crmFill(this.value)"><option value="">고객 선택 (${names.length}명)</option>${names.map(n=>`<option>${esc(n)}</option>`).join("")}</select><span class="small">고객관리 백업이나 전에 올린 PDF의 분석을 다시 불러옵니다</span>`
+      :`<span class="small">아직 없습니다. '데이터 넣기'에서 고객관리 백업 파일을 불러오거나, 위에서 PDF를 올리면 여기에 쌓입니다.</span>`}</div></div>`;
     card.prepend(div.firstElementChild);
   };
+}
+/* ---- 보장분석 PDF 직접 읽기 (pdfkit.js 를 필요할 때만 불러옴, 약 1.6MB) ---- */
+let PDFKIT=null;
+function loadPdfKit(){
+  if(window.Extract&&window.pdfjsLib&&window.PDF_OPTIONS)return Promise.resolve();
+  if(PDFKIT)return PDFKIT;
+  PDFKIT=new Promise((res,rej)=>{const sc=document.createElement("script");sc.src="pdfkit.js?v=1";sc.onload=()=>res();sc.onerror=()=>{PDFKIT=null;rej(new Error("PDF 읽기 도구를 불러오지 못했습니다. 인터넷 연결을 확인하세요"));};document.head.appendChild(sc);});
+  return PDFKIT;
+}
+async function covPdf(file){
+  if(!file)return; const st=$("#crm-pdf-st"); st.textContent="PDF 읽는 중… (처음 한 번은 몇 초 걸립니다)";
+  try{
+    await loadPdfKit();
+    const rep=await Extract.extractReport(window.pdfjsLib,new Uint8Array(await file.arrayBuffer()),window.PDF_OPTIONS);
+    const name=String(rep.customer_name||"PDF 고객").trim(), items=Array.isArray(rep.items)?rep.items:[];
+    if(!items.length)throw new Error("보장 항목을 찾지 못했습니다");
+    S.crmCov=S.crmCov||{}; S.crmCov[name]={on:rep.analyzed_on||"",age:+rep.age||null,gender:rep.gender||"",src:"pdf",items:items.map(i=>({area:i.area,name:i.name,cur:+i.current||0,rec:+i.recommended||0,v:i.verdict||""}))}; save();
+    crmFill(name);
+    const s2=$("#crm-pdf-st"); if(s2)s2.innerHTML=`<b style="color:#2e7d32">✓ 읽기 완료</b> · ${esc(name)} · 분석일 ${esc(rep.analyzed_on||"-")} · 보장 항목 ${items.length}개 → 아래 칸에 채웠습니다. <b>월 생활비</b>와 가족만 확인해 넣고 [해석·브리핑 만들기]를 누르세요.`;
+  }catch(e){
+    const bad=(window.Extract&&e instanceof Extract.UnsupportedFormat)||/읽을 수 없|찾지 못/.test(e&&e.message||"");
+    st.innerHTML=`<span style="color:#c62828">${bad?"이 PDF는 회사 '간편보장분석' 형식이 아니어서 읽지 못했습니다. 금액을 직접 입력해 주세요.":esc("PDF를 읽지 못했습니다: "+((e&&e.message)||e))}</span>`;
+  }
 }
 function crmFill(name){
   const c=(S.crmCov||{})[name]; if(!c)return;
