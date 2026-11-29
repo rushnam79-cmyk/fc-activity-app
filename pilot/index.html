@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>이관·수금 고객 FC활동관리</title>
+<title>이관·수금 고객 · FC 활동관리</title>
 <style>
 :root{--bg:#f4f6fa;--card:#fff;--ink:#1c2333;--sub:#6b7488;--line:#e2e6ef;--brand:#1f3864;--brand2:#2f5597;
 --A:#f8cbad;--B:#ffe699;--C:#bdd7ee;--D:#c6e0b4;--E:#e7e7e7;--ok:#2e7d32;--bad:#c62828}
@@ -70,7 +70,7 @@ label.f{display:block;margin:10px 0 4px;font-weight:700;font-size:12.5px}
 </head>
 <body>
 <header>
-  <h1>이관·수금 고객 &amp; FC 활동관리</h1>
+  <h1 id="appname">이관·수금 고객 · FC 활동관리</h1>
   <span class="sub" id="subtxt">고객 이름·생년월일은 이 기기에만 저장되고, 활동 기록(가명 번호)만 서버에 전송됩니다</span>
   <span style="flex:1"></span>
   <span id="syncst" class="sub"></span>
@@ -80,8 +80,8 @@ label.f{display:block;margin:10px 0 4px;font-weight:700;font-size:12.5px}
 </header>
 <div id="login" style="display:none;position:fixed;inset:0;z-index:60;background:#f4f6fa;align-items:center;justify-content:center">
   <form id="loginForm" class="card" style="width:min(360px,92vw);padding:28px 26px;margin:0" autocomplete="on">
-    <h2 style="color:#1f3864;margin:0 0 4px">FC 활동관리 로그인</h2>
-    <p class="hint" style="margin-bottom:14px">사번과 비밀번호를 입력하세요</p>
+    <h2 style="color:#1f3864;margin:0 0 4px">로그인</h2>
+    <p class="hint" style="margin-bottom:14px">사번과 비밀번호를 입력하세요<br>직원 → <b>이관·수금 고객</b> · 단장·팀장 → <b>FC 활동관리</b></p>
     <label class="f">사번</label><input id="lg-emp" style="width:100%;font-size:16px;padding:10px" autocomplete="username" autocapitalize="off">
     <label class="f">비밀번호</label><input id="lg-pw" type="password" style="width:100%;font-size:16px;padding:10px" autocomplete="current-password">
     <button class="b pri" type="submit" id="lg-go" style="width:100%;margin-top:16px;padding:11px;font-size:15px">로그인</button>
@@ -861,6 +861,7 @@ async function enter(){
       if(old&&old.customers&&old.customers.length&&confirm(`이 브라우저에 로그인 없이 쓰던 데이터(고객 ${old.customers.length}명)가 있습니다.\n내 계정으로 가져올까요? (다른 사람 PC라면 '취소')`)){S=Object.assign(load(),old);S.set=Object.assign({},DEFAULT_SET,S.set||{});S.set.msgs=Object.assign({},DEFAULT_MSG,S.set.msgs||{});S.codes=S.codes||{};S.logs=S.logs||[];save();}}catch(e){}
   }
   migrateLogs();
+  { const nm=ME.role==="fc"?"이관·수금 고객":"FC 활동관리"; $("#appname").textContent=nm; document.title=nm; }
   if(ME.role!=="fc"&&!PAGES.some(p=>p[0]==="admin"))PAGES.splice(PAGES.findIndex(p=>p[0]==="dash")+1,0,["admin","관리자"]);
   $("#who").textContent=`${ME.name||ME.emp_no}${ME.team?" · "+ME.team:""}${ME.role==="admin"?" (단장)":ME.role==="manager"?" (팀장)":""}`;
   $("#logoutBtn").style.display=""; $("#pwBtn").style.display="";
