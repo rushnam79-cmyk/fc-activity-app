@@ -1551,13 +1551,18 @@ function crmBuild(data){
   (data.analyses||[]).forEach(a=>{const k=a.customer_id; if(!latest[k]||String(a.analyzed_on)>String(latest[k].analyzed_on))latest[k]=a;});
   (data.contacts||[]).forEach(x=>{const d=crmDate(x.contacted_on);if(d&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
   (data.consults||[]).forEach(x=>{const d=crmDate(x.date);if(d&&d<=fmt(today())&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
-  const rows=[], cov={};
+  const rows=[], cov={}, ev={}, clm={};
+  (data.claims||[]).forEach(x=>{if(x.status==="지급 완료"||!crmDate(x.accident_on))return;(clm[x.customer_id]=clm[x.customer_id]||[]).push({acc:crmDate(x.accident_on),label:[x.insurer,x.coverage||x.cause].filter(Boolean).join(" ")});});
   (data.customers||[]).forEach(c=>{
     const name=String(c.name||"").trim(); if(!name)return; const a=latest[c.id];
+    const e={contracts:((a&&a.contracts)||[]).filter(k=>crmDate(k.end)&&!String(k.end).startsWith("9")).map(k=>({end:crmDate(k.end),label:[k.insurer,String(k.full_name||k.product||"").slice(0,24)].filter(Boolean).join(" ")})),
+      cars:((c.profile&&c.profile.vehicles)||[]).filter(v=>crmDate(v.expiry)).map(v=>({end:crmDate(v.expiry),label:[v.model||v.kind,v.insurer].filter(Boolean).join(" ")})),
+      claims:clm[c.id]||[]};
+    if(e.contracts.length||e.cars.length||e.claims.length)ev[name]=e;
     rows.push(crmRowFrom(name,crmDate(c.birthday),(c.profile&&c.profile.gender)||(a&&a.gender)||"",a,lastC[c.id]||""));
     if(a&&Array.isArray(a.items)&&a.items.length)cov[name]=crmCovFrom(a);
   });
-  return {rows,cov,customers:(data.customers||[]).length,analyses:(data.analyses||[]).length};
+  return {rows,cov,ev,customers:(data.customers||[]).length,analyses:(data.analyses||[]).length};
 }
 /* 보장분석(고객관리 분석 또는 PDF에서 읽은 보고서) → 명단 한 줄 / 보장 금액 */
 function crmRowFrom(name,birth,gender,a,last){
@@ -1567,8 +1572,8 @@ function crmRowFrom(name,birth,gender,a,last){
   const prods=[...new Set(contracts.map(x=>String(x.product||"").trim()).filter(Boolean))];
   const starts=contracts.map(x=>crmDate(x.start)).filter(Boolean).sort();
   const prem=a?(+a.monthly_total||contracts.filter(x=>!x.total_count||x.paid_count<x.total_count).reduce((s,x)=>s+(+x.monthly_premium||0),0)):0;
-  if(!birth&&a&&+a.age){const d=today();d.setFullYear(d.getFullYear()-(+a.age));d.setDate(d.getDate()-30);birth=fmt(d);} // PDF엔 생년월일이 없어 나이로 추정
-  return {name,birth:birth||"",gender:gender||"",products:[...kw,...prods].join(",").slice(0,80),premium:prem?String(prem):"",status:"정상",start:starts[0]||"",last:last||"",note:""};
+  let bEst=0; if(!birth&&a&&+a.age){const d=today();d.setFullYear(d.getFullYear()-(+a.age));d.setDate(d.getDate()-30);birth=fmt(d);bEst=1;} // PDF엔 생년월일이 없어 나이로 추정
+  return {name,birth:birth||"",gender:gender||"",products:[...kw,...prods].join(",").slice(0,80),premium:prem?String(prem):"",status:"정상",start:starts[0]||"",last:last||"",note:"",...(bEst?{bEst:1}:{})};
 }
 function crmCovFrom(a){return {on:a.analyzed_on||"",age:+a.age||null,gender:a.gender||"",items:(a.items||[]).map(i=>({area:i.area,name:i.name,cur:+i.current||0,rec:+i.recommended||0,v:i.verdict||""}))};}
 function crmPreviewHtml(head){
@@ -1613,7 +1618,7 @@ function crmApply(){
   const rows=CRM_PREVIEW.rows; let add=0, upd=0;
   if(mode==="replace"){if(S.customers.length&&!confirm(`지금 명단 ${S.customers.length}명을 고객관리 명단 ${rows.length}명으로 모두 바꿀까요? (활동기록은 유지)`))return; S.customers=rows.map(r=>Object.assign({},r)); add=rows.length;}
   else ({add,upd}=crmMerge(rows));
-  S.crmCov=Object.assign(mode==="replace"?{}:(S.crmCov||{}),CRM_PREVIEW.cov); S.crmAt=fmt(today()); save();
+  S.crmCov=Object.assign(mode==="replace"?{}:(S.crmCov||{}),CRM_PREVIEW.cov); S.crmEv=Object.assign(mode==="replace"?{}:(S.crmEv||{}),CRM_PREVIEW.ev||{}); S.crmAt=fmt(today()); save();
   toast(`고객관리에서 ${add}명 추가, ${upd}명 갱신했습니다`); CRM_PREVIEW=null;
   if(typeof syncSoon==="function")syncSoon(); go("today");
 }
@@ -1641,14 +1646,15 @@ async function crmAutoRead(){
   if(!db)return null;
   try{
     const names=["customers","analyses","contacts"]; if(!names.every(n=>db.objectStoreNames.contains(n)))return null;
-    const tx=db.transaction(names,"readonly");
+    const opt=["consults","claims"].filter(n=>db.objectStoreNames.contains(n)), all3=names.concat(opt);
+    const tx=db.transaction(all3,"readonly");
     const all=n=>new Promise((res,rej)=>{const q=tx.objectStore(n).getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error);});
-    const [customers,analyses,contacts]=await Promise.all(names.map(all));
-    return {customers,analyses,contacts};
+    const got=await Promise.all(all3.map(all)), o={}; all3.forEach((n,i)=>o[n]=got[i]);
+    return o;
   }finally{db.close();}
 }
 function crmHash(d){
-  const s=JSON.stringify([d.customers.map(c=>[c.id,c.name,c.birthday,c.profile&&c.profile.gender]),d.analyses.map(a=>[a.id,a.customer_id,a.analyzed_on,a.monthly_total]),d.contacts.map(c=>[c.id,c.customer_id,c.date])]);
+  const s=JSON.stringify([d.customers.map(c=>[c.id,c.name,c.birthday,c.profile&&c.profile.gender]),d.analyses.map(a=>[a.id,a.customer_id,a.analyzed_on,a.monthly_total]),d.contacts.map(c=>[c.id,c.customer_id,c.date]),(d.claims||[]).map(x=>[x.id,x.accident_on,x.status]),d.customers.map(c=>((c.profile&&c.profile.vehicles)||[]).map(v=>v.expiry))]);
   let h=0; for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0; return s.length+":"+h;
 }
 let CRM_SYNC_BUSY=false;
@@ -1662,7 +1668,7 @@ async function crmAutoSync(manual){
     if(!d||!d.customers.length){if(manual)toast("이 브라우저에서 고객관리 자료를 찾지 못했습니다. 고객관리를 같은 브라우저에서 열어 고객을 넣어 주세요.");return;}
     const sig=crmHash(d); if(!manual&&sig===S.crmSig)return;
     const p=crmBuild(d), r=crmMerge(p.rows);
-    S.crmCov=Object.assign(S.crmCov||{},p.cov); S.crmSig=sig; S.crmAt=fmt(today()); S.crmAutoAt=new Date().toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); S.crmAutoN=p.rows.length; save();
+    S.crmCov=Object.assign(S.crmCov||{},p.cov); S.crmEv=Object.assign(S.crmEv||{},p.ev||{}); S.crmSig=sig; S.crmAt=fmt(today()); S.crmAutoAt=new Date().toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); S.crmAutoN=p.rows.length; save();
     if(r.add||r.upd||manual)toast(`🔗 고객관리 자동 연동: ${r.add}명 추가, ${r.upd}명 갱신`);
     if(r.add||r.upd){if(typeof syncSoon==="function")syncSoon(); if(typeof page!=="undefined"&&["today","list","data"].includes(page))render();}
     else if(manual&&typeof page!=="undefined"&&page==="data")render();
@@ -1784,6 +1790,142 @@ if(typeof genCov==="function"){
   };
 }
 /*ADDONCRM_END*/
+/*ADDONBOOST_START*/
+/* ================= 오늘의 명단 강화 (2026-11-29) =================
+ * ① 보장 부족 → 연락 순서·멘트: 고객관리 보장분석(S.crmCov)에서 부족이 큰 고객을 같은 타입 안에서 먼저 보여 주고,
+ *    그 고객의 실제 부족 항목을 넣은 '보장 점검 문자'를 만든다.
+ * ② 오늘 연락할 명분: 생일·계약 만기·자동차보험 만기·보험금 청구 기한(S.crmEv, 고객 생년월일)을 모아 '오늘 할 일'에 띄운다.
+ * ③ 상담 후 자동 후속: 미팅○ 기록 뒤 1일·7일·30일째 감사/자료/안부 연락을 차례로 띄운다.
+ * 모두 이 기기 안의 자료만 쓰며 서버로 새로 보내는 것은 없다(연락을 기록하면 기존과 같이 활동 숫자만 올라감). */
+const CORE_RE=/암|뇌|심장|심근|입원|수술|사망/;
+function covGap(name){
+  const cv=S.crmCov&&S.crmCov[name]; if(!cv||!Array.isArray(cv.items))return null;
+  let score=0, wsum=0, worst=null;
+  const better=(x,y)=>!y||x.pri<y.pri||(x.pri===y.pri&&(x.ratio<y.ratio||(x.ratio===y.ratio&&x.rec>y.rec)));
+  cv.items.forEach(it=>{
+    const rec=+it.rec||0, cur=+it.cur||0; if(rec<=0)return;
+    const core=CORE_RE.test((it.area||"")+(it.name||"")), w=core?2:1, ratio=Math.min(1,cur/rec);
+    score+=w*(1-ratio); wsum+=w;
+    // 고객에게 짚을 항목: 6대 핵심 보장(일반암·뇌·심장·입원·수술·사망)을 먼저, 그다음 기타 핵심 항목
+    const key=String(it.name||"").replace(/\s/g,""), main=MAIN_GAP.findIndex(re=>re.test(key));
+    const x={ratio,rec,cur,label:gapLabel(it),pri:main>=0?0:1};
+    if(core&&ratio<1&&better(x,worst))worst=x;
+  });
+  if(!wsum)return null;
+  const lack=cv.items.filter(it=>(+it.rec||0)>0&&(+it.cur||0)<(+it.rec||0)).length;
+  return {score:Math.round(score/wsum*100), worst, lack, total:cv.items.length};
+}
+function gapLabel(it){const a=String(it.area||"").trim(), n=String(it.name||"").trim(); return n.length<=3&&a?`${a}(${n})`:(n||a);}
+const MAIN_GAP=[/^일반암진단/,/뇌혈관진단|뇌졸중진단|뇌출혈진단/,/허혈성심장|급성심근경색/,/질병입원/,/질병수술/,/질병사망|^사망/];
+function josa(w,a,b){const ch=String(w).replace(/[^가-힣]+$/,"").slice(-1); if(!ch)return w+a+"("+b+")"; return w+(((ch.charCodeAt(0)-0xAC00)%28)?a:b);}
+function gapLine(g){
+  if(!g||!g.worst)return "";
+  const w=g.worst, pct=Math.round(w.ratio*100);
+  return pct===0?`${josa(w.label,"이","가")} 가입되어 있지 않아`:`${josa(w.label,"이","가")} 표준 금액의 ${pct}% 수준이라`;
+}
+function gapMsg(c){
+  const g=covGap(c.name); if(!g||!g.worst)return "";
+  return fill(`{고객명}님 안녕하세요, 담당 {FC}입니다. 가입하신 보험을 점검해 보니 ${gapLine(g)} 꼭 한번 짚어 드리고 싶어 연락드렸습니다. 보장 점검 결과를 한 장으로 정리해 두었는데, 편하실 때 5분만 시간 내주실 수 있을까요? - {FC} 드림`,c);
+}
+
+/* ① 같은 타입 안에서는 보장 부족이 큰 고객부터 (A 긴급의 순서·쿨다운 규칙은 그대로) */
+sortToday=function(list){
+  const g={}; list.forEach(c=>{const x=covGap(c.name); g[c.name]=x?x.score:-1;});
+  return list.filter(c=>!c.resting).sort((a,b)=>TYPES[a.type].rank-TYPES[b.type].rank||(g[b.name]-g[a.name])||
+    (b.daysSince==null?1e9:b.daysSince)-(a.daysSince==null?1e9:a.daysSince)||a.i-b.i);
+};
+const _card8=card;
+card=function(c,n){
+  let h=_card8(c,n); const g=covGap(c.name); if(!g||!g.worst)return h;
+  const tag=`<div style="margin-top:6px;padding:6px 8px;border-radius:8px;background:#fff3e0;border:1px solid #ffcc80;font-size:12.5px">💡 <b>보장 점검 포인트</b> · 부족 ${g.lack}/${g.total}개 · ${esc(g.worst.ratio===0?g.worst.label+" 미가입":g.worst.label+" 표준의 "+Math.round(g.worst.ratio*100)+"%")}</div>`;
+  h=h.replace(`<b>판정:</b> ${esc(c.reason)}</div>`,`<b>판정:</b> ${esc(c.reason)}</div>${tag}`);
+  h=h.replace(`<button class="b sel" id="mb${c.i}-sms" onclick="showMsg(${c.i},'sms')">문자</button>`,
+    `<button class="b sel" id="mb${c.i}-gap" onclick="showMsg(${c.i},'gap')">💡 보장 점검 문자</button><button class="b" id="mb${c.i}-sms" onclick="showMsg(${c.i},'sms')">문자</button>`);
+  h=h.replace(/(<div class="msg" id="msg\d+" data-k=")sms(">)[\s\S]*?(<\/div>)/,(m,a,b,e)=>a+"gap"+b+esc(gapMsg(c))+e);
+  return h;
+};
+const _showMsg8=showMsg;
+showMsg=function(i,k){
+  const gb=$("#mb"+i+"-gap");
+  if(k==="gap"){const c=enrich()[i], e=$("#msg"+i); e.dataset.k="gap"; e.textContent=gapMsg(c);
+    ["sms","call","refuse"].forEach(x=>{const b=$("#mb"+i+"-"+x); if(b)b.classList.remove("sel");}); if(gb)gb.classList.add("sel"); return;}
+  _showMsg8(i,k); if(gb)gb.classList.remove("sel");
+};
+
+/* ② 오늘 연락할 명분 · ③ 상담 후 후속 연락 */
+const EV_WIN={birthday:7,contract:60,car:30,claim:90};
+const EV_MSG={
+  birthday:"{고객명}님, 생신 미리 축하드립니다! 늘 건강하시고 좋은 일만 가득하시길 바랍니다. 보험 관련해 챙겨 드릴 일이 있으면 언제든 편하게 연락 주세요. - {FC} 드림",
+  contract:"{고객명}님 안녕하세요, 담당 {FC}입니다. 가입하신 {항목} 계약이 {날짜}에 만기 예정이라 미리 안내드립니다. 만기 뒤에 보장이 끊기지 않도록 필요한 부분을 정리해 드릴게요. 편하실 때 연락 주세요.",
+  car:"{고객명}님 안녕하세요, 담당 {FC}입니다. 자동차보험({항목})이 {날짜}에 만기 예정이라 미리 안내드립니다. 갱신 전에 보장과 보험료를 비교해 드릴 수 있으니 편하실 때 알려 주세요.",
+  claim:"{고객명}님 안녕하세요, 담당 {FC}입니다. {항목} 건 보험금 청구 기한이 {날짜}까지입니다(사고·진단일로부터 3년). 아직 청구 전이시면 서류 준비를 도와드릴게요.",
+};
+const EV_NAME={birthday:"🎂 생일",contract:"📄 계약 만기",car:"🚗 자동차보험 만기",claim:"💰 청구 기한"};
+const FU_STEPS=[[1,"🙏 감사 인사","{고객명}님, 어제 귀한 시간 내주셔서 감사합니다. 말씀 나눈 내용은 잘 정리해서 다시 안내드리겠습니다. 편안한 하루 보내세요. - {FC} 드림"],
+  [7,"📎 자료 전달","{고객명}님 안녕하세요, 지난번 상담 때 말씀드린 보장 점검 내용을 한 장으로 정리했습니다. 보내 드려도 될까요? 궁금하신 점은 편하게 물어보세요. - {FC} 드림"],
+  [30,"☕ 안부·다음 약속","{고객명}님, 잘 지내셨지요? 지난 상담 이후 궁금하신 점은 없으셨는지 안부 여쭙습니다. 편하실 때 짧게 한번 뵙고 정리해 드려도 좋겠습니다. - {FC} 드림"]];
+const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x;};
+function nextBirthday(b,T){const d=pd(b); if(!d)return null; for(const y of [T.getFullYear(),T.getFullYear()+1]){let x=new Date(y,d.getMonth(),d.getDate()); if(x.getMonth()!==d.getMonth())x=new Date(y,d.getMonth()+1,0); if(dayDiff(x,T)>=0)return x;} return null;}
+function lastLogOn(name){let m=null; S.logs.forEach(l=>{if(l.name!==name)return; const d=pd(l.date); if(d&&(!m||d>m))m=d;}); return m;}
+function todo8(){
+  const T=today(), out=[], names=new Set(S.customers.map(c=>c.name));
+  const push=(kind,name,date,label)=>{
+    const days=dayDiff(date,T); if(days<0&&kind!=="car")return; if(days>EV_WIN[kind])return;
+    const ll=lastLogOn(name); if(ll&&ll>=addD(date,-EV_WIN[kind]))return; // 이 기간에 이미 연락했으면 끝난 것으로
+    out.push({kind,name,days,date:fmt(date),label,msg:EV_MSG[kind].replace("{항목}",label||"").replace("{날짜}",fmt(date))});
+  };
+  S.customers.forEach(c=>{ if(c.birth&&!c.bEst){const nb=nextBirthday(c.birth,T); if(nb)push("birthday",c.name,nb,"");} });
+  Object.entries(S.crmEv||{}).forEach(([name,e])=>{ if(!names.has(name))return;
+    (e.contracts||[]).forEach(k=>{const d=pd(k.end); if(d)push("contract",name,d,k.label);});
+    (e.cars||[]).forEach(k=>{const d=pd(k.end); if(d)push("car",name,d,k.label);});
+    (e.claims||[]).forEach(k=>{const a=pd(k.acc); if(!a)return; const dl=new Date(a); dl.setFullYear(dl.getFullYear()+3); push("claim",name,dl,k.label);});
+  });
+  out.sort((a,b)=>a.days-b.days);
+  // 상담 후 후속: 최근 45일 안 마지막 미팅○ 기준
+  const fu=[]; const meet={};
+  S.logs.forEach(l=>{if(l.method==="미팅"&&l.result==="O"){const d=pd(l.date); if(d&&(!meet[l.name]||d>meet[l.name].d))meet[l.name]={d,id:l.id};}});
+  Object.entries(meet).forEach(([name,m])=>{
+    if(!names.has(name)||dayDiff(T,m.d)>45)return;
+    const after=S.logs.filter(l=>l.name===name&&l.id!==m.id&&pd(l.date)&&pd(l.date)>=m.d&&!(l.method==="미팅"&&l.date===fmt(m.d))).length;
+    if(after>=FU_STEPS.length)return;
+    const [off,title,msg]=FU_STEPS[after], due=addD(m.d,off);
+    if(dayDiff(T,due)<0)return;
+    fu.push({name,title,step:after+1,met:fmt(m.d),late:dayDiff(T,due),msg});
+  });
+  fu.sort((a,b)=>b.late-a.late);
+  return {ev:out,fu};
+}
+function q8(i,method,result){if(S.customers[i])quick(i,method,result);}
+function todoHtml(){
+  const {ev,fu}=todo8(); if(!ev.length&&!fu.length)return "";
+  const cust=n=>S.customers.find(c=>c.name===n)||{name:n}, ci=n=>S.customers.findIndex(c=>c.name===n);
+  const row=(id,head,sub,msg,name)=>`<div style="border-top:1px solid var(--line);padding:9px 0">
+    <div class="row" style="justify-content:space-between;gap:6px"><div>${head} <b>${esc(name)}</b> <span class="small">${sub}</span></div>
+     <div class="row" style="gap:4px"><button class="b" onclick="copy(document.getElementById('${id}').textContent)">📋 복사</button>
+      <button class="b ok" onclick="q8(${ci(name)},'통화','O')">통화 ○</button><button class="b ok" onclick="q8(${ci(name)},'문자','O')">문자 발송</button></div></div>
+    <div class="msg" id="${id}" style="margin-top:6px">${esc(fill(msg,cust(name)))}</div></div>`;
+  const dd=d=>d===0?"<b style='color:#c62828'>오늘</b>":d<0?`<b style='color:#c62828'>${-d}일 지남</b>`:`D-${d}`;
+  return `<div class="card" id="todo8" style="border-left:5px solid #f5b400">
+   <b>📌 오늘 연락할 이유가 있는 고객</b> <span class="small">· 쿨다운과 상관없이 나옵니다. 연락 후 버튼을 누르면 목록에서 빠집니다.</span>
+   ${fu.length?`<div style="margin-top:8px"><b class="small" style="color:#2f5597">🤝 상담 후 후속 연락 (${fu.length})</b>${fu.map((x,k)=>row("fu8-"+k,x.title,`· ${x.met} 미팅 후 ${x.step}단계${x.late>0?` · ${x.late}일 늦음`:""}`,x.msg,x.name)).join("")}</div>`:""}
+   ${ev.length?`<div style="margin-top:8px"><b class="small" style="color:#2f5597">📅 챙길 날 (${ev.length})</b>${ev.map((x,k)=>row("ev8-"+k,EV_NAME[x.kind],`· ${x.date} ${dd(x.days)}${x.label?" · "+esc(x.label):""}`,x.msg,x.name)).join("")}</div>`:""}
+   <p class="small" style="margin:8px 0 0">※ 생일은 생년월일이 정확한 고객만, 만기·청구 기한은 고객관리에서 가져온 자료로 계산합니다. 발송 전 회사 안내 문구 기준을 확인하세요.</p></div>`;
+}
+(function(){
+  const base=VIEWS.today||vToday;
+  VIEWS.today=function(){
+    base();
+    const hint=[...document.querySelectorAll("#main p.hint")].find(x=>/같은 타입에서는 오래 연락 못 한 고객이 먼저/.test(x.textContent));
+    if(hint)hint.innerHTML=hint.innerHTML.replace("같은 타입에서는 오래 연락 못 한 고객이 먼저 나옵니다","같은 타입에서는 <b>보장 부족이 큰 고객</b>(고객관리 보장분석 기준) → 오래 연락 못 한 고객 순으로 나옵니다");
+    if(typeof SERVER!=="undefined"&&SERVER&&typeof ME!=="undefined"&&ME&&ME.role!=="fc")return;
+    const h=todoHtml(); if(!h)return;
+    const box=document.createElement("div"); box.innerHTML=h;
+    const t=[...document.querySelectorAll("#main h2")].find(x=>/오늘 연락할 명단/.test(x.textContent));
+    t?t.insertAdjacentElement("beforebegin",box.firstElementChild):$("#main").prepend(box.firstElementChild);
+  };
+})();
+
+/*ADDONBOOST_END*/
 boot();
 </script>
 </body>
