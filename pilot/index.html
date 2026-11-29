@@ -1552,18 +1552,50 @@ function crmBuild(data){
   (data.consults||[]).forEach(x=>{const d=crmDate(x.date);if(d&&d<=fmt(today())&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
   const rows=[], cov={};
   (data.customers||[]).forEach(c=>{
-    const name=String(c.name||"").trim(); if(!name)return;
-    const a=latest[c.id], items=(a&&Array.isArray(a.items))?a.items:[], contracts=(a&&Array.isArray(a.contracts))?a.contracts:[];
-    const cur=n=>{const it=items.find(i=>i.name===n);return it?(+it.current||0):0;};
-    const kw=[...new Set(CRM_KW.filter(([n])=>cur(n)>0).map(([,k])=>k))];
-    const prods=[...new Set(contracts.map(x=>String(x.product||"").trim()).filter(Boolean))];
-    const starts=contracts.map(x=>crmDate(x.start)).filter(Boolean).sort();
-    const prem=a?(+a.monthly_total||contracts.filter(x=>!x.total_count||x.paid_count<x.total_count).reduce((s,x)=>s+(+x.monthly_premium||0),0)):0;
-    rows.push({name,birth:crmDate(c.birthday),gender:(c.profile&&c.profile.gender)||(a&&a.gender)||"",
-      products:[...kw,...prods].join(",").slice(0,80),premium:prem?String(prem):"",status:"정상",start:starts[0]||"",last:lastC[c.id]||"",note:""});
-    if(a&&items.length)cov[name]={on:a.analyzed_on||"",age:+a.age||null,gender:a.gender||"",items:items.map(i=>({area:i.area,name:i.name,cur:+i.current||0,rec:+i.recommended||0,v:i.verdict||""}))};
+    const name=String(c.name||"").trim(); if(!name)return; const a=latest[c.id];
+    rows.push(crmRowFrom(name,crmDate(c.birthday),(c.profile&&c.profile.gender)||(a&&a.gender)||"",a,lastC[c.id]||""));
+    if(a&&Array.isArray(a.items)&&a.items.length)cov[name]=crmCovFrom(a);
   });
   return {rows,cov,customers:(data.customers||[]).length,analyses:(data.analyses||[]).length};
+}
+/* 보장분석(고객관리 분석 또는 PDF에서 읽은 보고서) → 명단 한 줄 / 보장 금액 */
+function crmRowFrom(name,birth,gender,a,last){
+  const items=(a&&Array.isArray(a.items))?a.items:[], contracts=(a&&Array.isArray(a.contracts))?a.contracts:[];
+  const cur=n=>{const it=items.find(i=>i.name===n);return it?(+it.current||0):0;};
+  const kw=[...new Set(CRM_KW.filter(([n])=>cur(n)>0).map(([,k])=>k))];
+  const prods=[...new Set(contracts.map(x=>String(x.product||"").trim()).filter(Boolean))];
+  const starts=contracts.map(x=>crmDate(x.start)).filter(Boolean).sort();
+  const prem=a?(+a.monthly_total||contracts.filter(x=>!x.total_count||x.paid_count<x.total_count).reduce((s,x)=>s+(+x.monthly_premium||0),0)):0;
+  if(!birth&&a&&+a.age){const d=today();d.setFullYear(d.getFullYear()-(+a.age));d.setDate(d.getDate()-30);birth=fmt(d);} // PDF엔 생년월일이 없어 나이로 추정
+  return {name,birth:birth||"",gender:gender||"",products:[...kw,...prods].join(",").slice(0,80),premium:prem?String(prem):"",status:"정상",start:starts[0]||"",last:last||"",note:""};
+}
+function crmCovFrom(a){return {on:a.analyzed_on||"",age:+a.age||null,gender:a.gender||"",items:(a.items||[]).map(i=>({area:i.area,name:i.name,cur:+i.current||0,rec:+i.recommended||0,v:i.verdict||""}))};}
+function crmPreviewHtml(head){
+  return `<div class="msg">${head}<br>가져오는 항목: 이름, 성별·나이, 가입상품(보장 키워드 포함), 월보험료, 가입일 + 보장분석 금액</div>
+   <div class="row" style="margin-top:8px"><label><input type="radio" name="crm-mode" value="merge" checked> 기존 명단에 합치기 (같은 이름은 새 정보로 갱신)</label>
+   <label><input type="radio" name="crm-mode" value="replace"> 기존 명단을 모두 바꾸기</label><button class="b pri" onclick="crmApply()">가져오기 확정</button></div>`;
+}
+/* 데이터 넣기: 간편보장분석 PDF 여러 개를 한 번에 → 고객 명단 + 보장분석 */
+async function pdfPick(files){
+  const out=$("#crm-res"); files=[...(files||[])]; if(!files.length)return;
+  out.innerHTML=`<div class="msg">PDF ${files.length}개 읽는 중… (처음 한 번은 몇 초 걸립니다)</div>`;
+  try{await loadPdfKit();}catch(e){out.innerHTML=`<div class="msg" style="color:#c62828">${esc(e.message)}</div>`;return;}
+  const byName={}, log=[];
+  for(const f of files){
+    try{
+      const rep=await Extract.extractReport(window.pdfjsLib,new Uint8Array(await f.arrayBuffer()),window.PDF_OPTIONS);
+      if(!Array.isArray(rep.items)||!rep.items.length)throw new Error("보장 항목을 찾지 못했습니다");
+      const name=String(rep.customer_name||"").trim()||f.name.replace(/\.pdf$/i,"");
+      if(!byName[name]||String(rep.analyzed_on)>String(byName[name].analyzed_on))byName[name]=rep;
+      log.push(`✓ ${esc(name)} · 분석일 ${esc(rep.analyzed_on||"-")}`);
+    }catch(e){const bad=(window.Extract&&e instanceof Extract.UnsupportedFormat);log.push(`<span style="color:#c62828">✗ ${esc(f.name)} — ${bad?"간편보장분석 형식이 아님":esc((e&&e.message)||"읽기 실패")}</span>`);}
+  }
+  const names=Object.keys(byName);
+  if(!names.length){CRM_PREVIEW=null;out.innerHTML=`<div class="msg">${log.join("<br>")}<br>읽은 고객이 없습니다.</div>`;return;}
+  const rows=names.map(n=>crmRowFrom(n,"",byName[n].gender,byName[n],"")), cov={};
+  names.forEach(n=>{cov[n]=Object.assign(crmCovFrom(byName[n]),{src:"pdf"});});
+  CRM_PREVIEW={rows,cov,customers:rows.length,analyses:names.length};
+  out.innerHTML=crmPreviewHtml(`PDF ${files.length}개 중 고객 ${rows.length}명을 읽었습니다.<br>${log.join("<br>")}<br><span class="small">※ PDF에는 생년월일이 없어 나이로 대략 계산하고, 납입 상태는 '정상'으로 넣습니다.</span>`);
 }
 async function crmPick(f){
   const out=$("#crm-res"); if(!f)return;
@@ -1589,7 +1621,10 @@ function crmCard(){
   return `<div class="card" style="border-left:5px solid #2f5597"><b>고객관리 프로그램에서 불러오기</b>
    <p class="hint" style="margin:6px 0">고객관리(고객관리.html) → <b>백업</b> 메뉴에서 만든 <b>백업 파일</b>(.json 또는 .crmbackup)을 고르세요. 고객 명단은 A~E 타입으로 자동 분류되고, 증권 PDF로 뽑은 보장분석은 '재무설계 ①'에서 고객을 고르면 자동으로 채워집니다.
    ${n?`<br>현재 불러온 보장분석: ${n}명분 (마지막 불러오기 ${esc(S.crmAt||"-")})`:""}</p>
-   <input type="file" accept=".json,.crmbackup,application/json" onchange="crmPick(this.files[0])"><div id="crm-res" style="margin-top:8px"></div>
+   <div class="row" style="gap:8px;flex-wrap:wrap"><label style="cursor:pointer;display:inline-block;border:1px solid var(--line);background:#fff;border-radius:7px;padding:9px 13px">📁 고객관리 백업 파일 선택<input type="file" accept=".json,.crmbackup,application/json" style="display:none" onchange="crmPick(this.files[0]);this.value=''"></label>
+    <label style="cursor:pointer;display:inline-block;border:1px solid var(--brand2);background:var(--brand2);color:#fff;font-weight:700;border-radius:7px;padding:9px 13px">📄 보장분석 PDF 올리기 (여러 개 가능)<input type="file" accept="application/pdf,.pdf" multiple style="display:none" onchange="pdfPick(this.files);this.value=''"></label></div>
+   <p class="small" style="margin:6px 0 0">회사 '간편보장분석' PDF를 여러 개 한꺼번에 고르면 고객 명단과 보장분석이 함께 들어갑니다. PDF는 이 기기 안에서만 읽습니다.</p>
+   <div id="crm-res" style="margin-top:8px"></div>
    <p class="small" style="margin:6px 0 0">※ 납입 상태(미납·연체)는 고객관리 백업에 없어 '정상'으로 들어옵니다. 긴급(A) 분류가 필요하면 전산 데이터로 납입 상태를 함께 넣으세요. 가져온 내용은 이 기기에만 저장되고 서버로 보내지 않습니다.</p></div>`;
 }
 (function(){
