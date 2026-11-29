@@ -1875,6 +1875,7 @@ function todo8(){
     out.push({kind,name,days,date:fmt(date),label,msg:EV_MSG[kind].replace("{항목}",label||"").replace("{날짜}",fmt(date))});
   };
   S.customers.forEach(c=>{ if(c.birth&&!c.bEst){const nb=nextBirthday(c.birth,T); if(nb)push("birthday",c.name,nb,"");} });
+  (S.claims8||[]).forEach(x=>{ if(x.got||!names.has(x.name))return; const a=pd(x.acc); if(!a)return; push("claim",x.name,new Date(a.getFullYear()+3,a.getMonth(),a.getDate()),x.label); }); // 보험금 찾기에서 추가한 청구 기한
   Object.entries(S.crmEv||{}).forEach(([name,e])=>{ if(!names.has(name))return;
     (e.contracts||[]).forEach(k=>{const d=pd(k.end); if(d)push("contract",name,d,k.label);});
     (e.cars||[]).forEach(k=>{const d=pd(k.end); if(d)push("car",name,d,k.label);});
@@ -1897,7 +1898,8 @@ function todo8(){
 }
 function q8(i,method,result){if(S.customers[i])quick(i,method,result);}
 function todoHtml(){
-  const {ev,fu}=todo8(); if(!ev.length&&!fu.length)return "";
+  const {ev,fu}=todo8(); const ex=(window.TODO_EXTRA||[]).map(f=>{try{return f();}catch(e){return "";}}).filter(Boolean).join("");
+  if(!ev.length&&!fu.length&&!ex)return "";
   const cust=n=>S.customers.find(c=>c.name===n)||{name:n}, ci=n=>S.customers.findIndex(c=>c.name===n);
   const row=(id,head,sub,msg,name)=>`<div style="border-top:1px solid var(--line);padding:9px 0">
     <div class="row" style="justify-content:space-between;gap:6px"><div>${head} <b>${esc(name)}</b> <span class="small">${sub}</span></div>
@@ -1909,6 +1911,7 @@ function todoHtml(){
    <b>📌 오늘 연락할 이유가 있는 고객</b> <span class="small">· 쿨다운과 상관없이 나옵니다. 연락 후 버튼을 누르면 목록에서 빠집니다.</span>
    ${fu.length?`<div style="margin-top:8px"><b class="small" style="color:#2f5597">🤝 상담 후 후속 연락 (${fu.length})</b>${fu.map((x,k)=>row("fu8-"+k,x.title,`· ${x.met} 미팅 후 ${x.step}단계${x.late>0?` · ${x.late}일 늦음`:""}`,x.msg,x.name)).join("")}</div>`:""}
    ${ev.length?`<div style="margin-top:8px"><b class="small" style="color:#2f5597">📅 챙길 날 (${ev.length})</b>${ev.map((x,k)=>row("ev8-"+k,EV_NAME[x.kind],`· ${x.date} ${dd(x.days)}${x.label?" · "+esc(x.label):""}`,x.msg,x.name)).join("")}</div>`:""}
+   ${ex}
    <p class="small" style="margin:8px 0 0">※ 생일은 생년월일이 정확한 고객만, 만기·청구 기한은 고객관리에서 가져온 자료로 계산합니다. 발송 전 회사 안내 문구 기준을 확인하세요.</p></div>`;
 }
 (function(){
@@ -1926,6 +1929,148 @@ function todoHtml(){
 })();
 
 /*ADDONBOOST_END*/
+/*ADDONMORE_START*/
+/* ================= ④ 놓친 보험금 찾기 · ⑤ 소개 관리 (2026-11-29) =================
+ * ④ 고객이 말한 진료·사고를 고르면 보장분석(S.crmCov)에서 청구를 검토할 담보와 가입금액, 청구 기한(3년), 준비 서류, 안내 문자를 보여 준다.
+ *    '청구 기한 알림에 추가'하면 오늘의 명단 '📌 오늘 연락할 이유' 칸에 기한이 뜨고, '보험금 받음'으로 처리하면 소개 요청 타이밍이 뜬다.
+ * ⑤ 소개해 준 고객 → 소개받은 분 기록(접수→연락→상담→계약), 감사 인사 문자, 소개 요청 타이밍(계약·보험금 수령 후 14일).
+ * 모든 자료는 이 기기에만 저장되며 서버로 보내지 않는다(연락 버튼을 누르면 기존처럼 활동 숫자만 올라감). */
+const CLAIM_EV=[
+  ["cancer","🎗 암 진단·치료",[/암/,/질병수술비/,/질병입원비|질병입원의료비/,/질병통원의료비/,/간병인.*질병/],["진단서(진단명·질병코드)","조직검사 결과지","입·퇴원 확인서","진료비 영수증·세부내역서"]],
+  ["brain","🧠 뇌졸중·뇌출혈 등 뇌혈관",[/뇌/,/질병수술비/,/질병입원비|질병입원의료비/,/질병통원의료비/,/간병인.*질병/],["진단서(진단명·질병코드)","CT·MRI 판독지","입·퇴원 확인서","진료비 영수증·세부내역서"]],
+  ["heart","❤️ 심근경색·협심증 등 심장",[/심장|심근/,/질병수술비/,/질병입원비|질병입원의료비/,/질병통원의료비/,/간병인.*질병/],["진단서(진단명·질병코드)","검사 결과지(심전도·혈관조영 등)","입·퇴원 확인서","진료비 영수증·세부내역서"]],
+  ["sick_hosp","🏥 병으로 입원",[/질병입원/,/간병인.*질병/,/응급실/],["입·퇴원 확인서(입원 일수)","진단서","진료비 영수증·세부내역서"]],
+  ["sick_surg","🩺 병으로 수술",[/질병수술비|암수술비|뇌혈관 수술비|심장질환 수술비/,/질병입원/],["수술 확인서(수술명·수술코드)","진단서","진료비 영수증·세부내역서"]],
+  ["injury","🤕 사고로 다침(입원·수술)",[/상해입원/,/상해수술비/,/상해통원/,/응급실/,/간병인.*상해/,/상해3%/],["사고 경위(언제·어디서·어떻게)","진단서","입·퇴원 확인서 / 수술 확인서","진료비 영수증·세부내역서"]],
+  ["fracture","🦴 골절·깁스",[/골절/,/깁스/,/상해통원/,/상해입원/,/상해수술비/],["진단서(골절 부위·질병코드)","X-ray 판독지 또는 초진 기록","깁스 시행 확인(처치 내역)","진료비 영수증·세부내역서"]],
+  ["traffic","🚗 교통사고(운전 중 포함)",[/교통사고|자동차사고/,/상해입원/,/상해수술비/,/상해통원/,/골절|깁스/],["교통사고 사실 확인원(경찰)","사고 경위","진단서","진료비 영수증·세부내역서","(형사합의·벌금 시) 합의서·벌금 고지서"]],
+  ["outpatient","💊 병원 외래·약값(통원)",[/통원의료비/],["진료비 영수증·세부내역서","처방전(약값 청구 시)","(10만원 넘으면) 진단명이 있는 서류"]],
+  ["dementia","🧓 치매·장기요양",[/치매|장기요양/],["진단서","CDR 등 치매 검사 결과","장기요양 인정서(등급)"]],
+  ["liability","🏠 남에게 피해를 줌(배상)",[/배상책임/,/화재벌금/],["사고 경위","피해 사진","수리 견적서·영수증","피해자 연락처·확인서"]],
+  ["disability","♿ 후유장해(3% 이상)",[/3%/],["후유장해 진단서","진단서","관련 검사 결과지"]],
+];
+const CLAIM_COMMON=["보험금 청구서(보험사 앱으로도 가능)","신분증 사본","통장 사본"];
+let CLM={name:"",ev:"",date:""};
+function claimFind(name,ev,date){
+  const E=CLAIM_EV.find(x=>x[0]===ev); if(!E)return null;
+  const cv=S.crmCov&&S.crmCov[name], items=(cv&&cv.items)||[];
+  const hits=[]; const seen=new Set();
+  E[2].forEach((re,ri)=>items.forEach(it=>{const k=(it.area||"")+" "+(it.name||""); if(re.test(k)&&!seen.has(k)){seen.add(k);hits.push(Object.assign({ri},it));}}));
+  const acc=pd(date), dl=acc?new Date(acc.getFullYear()+3,acc.getMonth(),acc.getDate()):null, days=dl?dayDiff(dl,today()):null;
+  return {E,cv,hits:hits.sort((a,b)=>a.ri-b.ri||(+b.cur||0)-(+a.cur||0)),dl,days,docs:[...E[3],...CLAIM_COMMON]};
+}
+function claimMsg(name,r,date){
+  const have=r.hits.filter(h=>(+h.cur||0)>0).slice(0,4).map(h=>gapLabel(h));
+  return `${name}님, 말씀하신 ${r.E[1].replace(/^\S+\s/,"")}${date?`(${date})`:""} 건으로 가입하신 보험에서 ${have.length?have.join(", ")+" 등의 ":""}보험금 청구를 검토해 볼 수 있습니다.${r.dl?` 청구 기한은 ${fmt(r.dl)}까지입니다.`:""} 필요한 서류는 ${r.docs.slice(0,3).join(", ")} 등이고, 준비하시는 것 제가 도와드리겠습니다. - ${S.set.fc} 드림`;
+}
+function vClaim(){
+  const names=S.customers.map(c=>c.name);
+  const r=CLM.name&&CLM.ev?claimFind(CLM.name,CLM.ev,CLM.date):null;
+  const list=(S.claims8||[]).slice().sort((a,b)=>String(a.acc).localeCompare(String(b.acc)));
+  $("#main").innerHTML=`<h2>💰 놓친 보험금 찾기</h2>
+  <p class="hint">고객이 "병원 다녀왔다", "다쳤다"고 하면 여기서 바로 확인하세요. 고객관리 보장분석을 바탕으로 청구를 검토할 담보·가입금액·청구 기한(사고·진단일로부터 3년)·준비 서류를 보여 줍니다.</p>
+  <div class="card"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+    <div><label class="f">고객</label><input id="clm-n" list="clm-names" value="${esc(CLM.name)}" placeholder="고객 이름" style="width:100%"><datalist id="clm-names">${names.map(n=>`<option value="${esc(n)}">`).join("")}</datalist></div>
+    <div><label class="f">무슨 일이 있었나요</label><select id="clm-e" style="width:100%"><option value="">고르세요</option>${CLAIM_EV.map(e=>`<option value="${e[0]}"${e[0]===CLM.ev?" selected":""}>${e[1]}</option>`).join("")}</select></div>
+    <div><label class="f">사고·진단·치료일</label><input id="clm-d" type="date" value="${esc(CLM.date)}" style="width:100%"></div></div>
+   <div class="row" style="margin-top:10px"><button class="b pri" onclick="CLM={name:$('#clm-n').value.trim(),ev:$('#clm-e').value,date:$('#clm-d').value};render()">🔎 찾아보기</button></div></div>
+  ${r?claimResult(r):""}
+  <div class="card"><b>⏰ 청구 기한 알림</b> <span class="small">(${list.length}건 · 기한 90일 전부터 '오늘 연락할 이유' 칸에 나옵니다)</span>
+   ${list.length?`<div class="tw" style="margin-top:8px"><table><tr><th>고객</th><th>내용</th><th>사고·진단일</th><th>청구 기한</th><th>상태</th><th></th></tr>${list.map(x=>{const a=pd(x.acc),dl=a?new Date(a.getFullYear()+3,a.getMonth(),a.getDate()):null,d=dl?dayDiff(dl,today()):null;
+     return `<tr><td>${esc(x.name)}</td><td>${esc(x.label)}</td><td>${esc(x.acc)}</td><td>${dl?fmt(dl):"-"} ${d==null?"":d<0?"<b style='color:#c62828'>지남</b>":`D-${d}`}</td><td>${x.got?`✅ 받음(${esc(x.got)})`:"청구 전"}</td>
+     <td>${x.got?"":`<button class="b ok" onclick="claimGot('${x.id}')">보험금 받음</button>`} <button class="b" onclick="claimDel('${x.id}')">삭제</button></td></tr>`;}).join("")}</table></div>`:`<p class="small">아직 없습니다. 위에서 찾아본 뒤 [청구 기한 알림에 추가]를 누르세요.</p>`}</div>`;
+}
+function claimResult(r){
+  const cur=n=>+n||0;
+  const rows=r.hits.map(h=>`<tr><td>${esc(gapLabel(h))}</td><td>${cur(h.cur)>0?`<b>${cur(h.cur).toLocaleString()}만원</b>`:"<span class='small'>가입 없음</span>"}</td><td class="small">${/실손|의료비/.test(h.area+h.name)?"실제 낸 의료비 기준(자기부담 제외)":/입원비|간병/.test(h.name)?"입원 일수에 따라":/진단|치료비/.test(h.name)?"진단 확정 시 정액":/수술/.test(h.name)?"수술 1회당 정액":"약관 기준"}</td></tr>`).join("");
+  const msg=claimMsg(CLM.name,r,CLM.date);
+  return `<div class="card" style="border-left:5px solid #2e7d32"><b>${esc(CLM.name)}님 · ${r.E[1]}</b>
+   ${r.dl?`<div style="margin-top:6px">청구 기한 <b>${fmt(r.dl)}</b> ${r.days<0?"<b style='color:#c62828'>(기한 지남 — 그래도 보험사에 문의해 보세요)</b>":`<b>(D-${r.days})</b>`}</div>`:`<div class="small" style="margin-top:6px">날짜를 넣으면 청구 기한을 계산합니다.</div>`}
+   ${r.cv?(rows?`<div class="tw" style="margin-top:8px"><table><tr><th>검토할 담보</th><th>가입금액</th><th>받는 방식</th></tr>${rows}</table></div>`:`<p class="small">이 경우에 해당하는 담보를 보장분석에서 찾지 못했습니다.</p>`)
+     :`<p class="small" style="color:#c62828">이 고객은 보장분석이 없어 금액을 알 수 없습니다. 고객관리에 간편보장분석 PDF를 넣으면 자동으로 채워집니다. 아래 서류·기한 안내는 그대로 쓸 수 있습니다.</p>`}
+   <div style="margin-top:8px"><b class="small">준비 서류</b><ul style="margin:4px 0 0">${r.docs.map(d=>`<li>${esc(d)}</li>`).join("")}</ul>
+    <p class="small">※ 보통 100만원 이하 소액은 영수증·세부내역서만으로 되는 경우가 많습니다(보험사 기준 확인). 실제 지급 여부와 금액은 약관과 심사에 따라 달라집니다.</p></div>
+   <div class="msg" id="clm-msg" style="margin-top:6px">${esc(msg)}</div>
+   <div class="row" style="margin-top:8px;gap:6px"><button class="b" onclick="copy($('#clm-msg').textContent)">📋 안내 문자 복사</button>
+    ${r.dl&&r.days>=0?`<button class="b pri" onclick="claimAdd()">⏰ 청구 기한 알림에 추가</button>`:""}</div></div>`;
+}
+function claimAdd(){
+  const E=CLAIM_EV.find(x=>x[0]===CLM.ev); if(!E||!CLM.name||!CLM.date)return;
+  S.claims8=S.claims8||[]; S.claims8.push({id:String(Date.now()),name:CLM.name,acc:CLM.date,label:E[1].replace(/^\S+\s/,""),got:""}); save();
+  toast("청구 기한 알림에 추가했습니다"); render();
+}
+function claimGot(id){const x=(S.claims8||[]).find(y=>y.id===id); if(!x)return; x.got=fmt(today()); save(); toast(`${x.name}님 보험금 받음 — 오늘의 명단에 소개 요청 타이밍이 뜹니다`); render();}
+function claimDel(id){if(!confirm("이 청구 기한 알림을 지울까요?"))return; S.claims8=(S.claims8||[]).filter(y=>y.id!==id); save(); render();}
+
+/* ---------- ⑤ 소개 관리 ---------- */
+const REF_ST=["접수","연락함","상담","계약","보류"];
+const REF_MSG={
+  thanks:"{소개자}님, {소개받은분}님을 소개해 주셔서 정말 감사합니다. 믿고 맡겨 주신 만큼 꼼꼼하게 챙겨 드리겠습니다. 진행되는 대로 소식 전해 드릴게요. - {FC} 드림",
+  done:"{소개자}님 덕분에 {소개받은분}님과 좋은 인연이 되었습니다. 소개해 주신 마음 잊지 않고 두 분 모두 더 잘 챙기겠습니다. 정말 감사합니다! - {FC} 드림",
+  ask:"{고객명}님, 이번에 잘 마무리되어 저도 기쁩니다. 혹시 주변에 보험 때문에 고민하시는 가족이나 지인분이 계시면, 부담 없이 점검만 받아 보실 수 있게 소개해 주시면 정성껏 도와드리겠습니다. - {FC} 드림",
+};
+let REFQ={from:""};
+const refFill=(t,r)=>t.replace(/\{소개자\}/g,r.from).replace(/\{소개받은분\}/g,r.to).replace(/\{FC\}/g,S.set.fc);
+function vRef(){
+  S.refs=S.refs||[]; const names=S.customers.map(c=>c.name);
+  const by={}; S.refs.forEach(r=>{by[r.from]=by[r.from]||{n:0,k:0}; by[r.from].n++; if(r.st==="계약")by[r.from].k++;});
+  const top=Object.entries(by).sort((a,b)=>b[1].n-a[1].n).slice(0,5);
+  const n=S.refs.length, k=S.refs.filter(r=>r.st==="계약").length;
+  $("#main").innerHTML=`<h2>🌱 소개 관리</h2>
+  <p class="hint">소개는 가장 믿음이 가는 신규 고객입니다. 누가 누구를 소개했는지 기록하고, 감사 인사를 꼭 챙기세요. 계약·보험금 수령 직후가 소개를 부탁하기 가장 좋은 때라, 그때 '오늘의 명단'에 알려 드립니다.</p>
+  <div class="grid g4" style="margin-bottom:12px"><div class="stat"><b>${n}</b><span>소개받은 분</span></div><div class="stat"><b>${k}</b><span>계약까지</span></div>
+   <div class="stat"><b>${n?Math.round(k/n*100):0}%</b><span>계약 전환율</span></div><div class="stat"><b>${Object.keys(by).length}</b><span>소개해 준 고객</span></div></div>
+  <div class="card"><b>+ 소개 등록</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:6px">
+    <div><label class="f">소개해 준 고객</label><input id="rf-f" list="rf-names" value="${esc(REFQ.from)}" style="width:100%"><datalist id="rf-names">${names.map(x=>`<option value="${esc(x)}">`).join("")}</datalist></div>
+    <div><label class="f">소개받은 분 (이름 또는 호칭)</label><input id="rf-t" placeholder="예: 김OO(직장 동료)" style="width:100%"></div>
+    <div><label class="f">관계·메모 (선택)</label><input id="rf-m" placeholder="예: 동생, 30대, 실손만 있음" style="width:100%"></div></div>
+   <p class="small" style="margin:6px 0 0">연락처는 적지 마세요(개인정보 최소화). 이 기기에만 저장됩니다.</p>
+   <div class="row" style="margin-top:8px"><button class="b pri" onclick="refAdd()">등록</button></div></div>
+  ${top.length?`<div class="card"><b>🏆 고마운 소개자</b> ${top.map(([f,v])=>`<span class="badge" style="background:#e8f5e9;margin:3px">${esc(f)} · ${v.n}명${v.k?` (계약 ${v.k})`:""}</span>`).join("")}</div>`:""}
+  <div class="card"><b>소개 목록</b>${S.refs.length?`<div class="tw" style="margin-top:8px"><table><tr><th>등록일</th><th>소개해 준 고객</th><th>소개받은 분</th><th>메모</th><th>진행</th><th>감사 인사</th><th></th></tr>
+   ${S.refs.slice().reverse().map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.from)}</td><td><b>${esc(r.to)}</b></td><td class="small">${esc(r.memo||"")}</td>
+    <td><select onchange="refSt('${r.id}',this.value)">${REF_ST.map(s=>`<option${s===r.st?" selected":""}>${s}</option>`).join("")}</select></td>
+    <td>${refThanksCell(r)}</td><td><button class="b" onclick="refDel('${r.id}')">삭제</button></td></tr>`).join("")}</table></div>`:`<p class="small">아직 없습니다.</p>`}</div>
+  <div class="card"><b>소개 부탁 문자 (예시)</b><div class="msg" id="rf-ask" style="margin-top:6px">${esc(fill(REF_MSG.ask,{name:"{고객명}"}))}</div>
+   <div class="row" style="margin-top:6px"><button class="b" onclick="copy($('#rf-ask').textContent)">📋 복사</button></div></div>`;
+}
+function refThanksCell(r){
+  const need=!r.thx?"thanks":(r.st==="계약"&&!r.thx2)?"done":"";
+  if(!need)return `<span class="small">✅ 보냄</span>`;
+  return `<button class="b" onclick="copy(refFill(REF_MSG.${need},S.refs.find(x=>x.id==='${r.id}')))">📋 ${need==="done"?"계약 감사":"감사"} 문자</button> <button class="b ok" onclick="refThx('${r.id}','${need}')">보냄</button>`;
+}
+function refAdd(){
+  const from=$("#rf-f").value.trim(), to=$("#rf-t").value.trim(); if(!from||!to){toast("소개해 준 고객과 소개받은 분을 넣어 주세요");return;}
+  S.refs=S.refs||[]; S.refs.push({id:String(Date.now()),date:fmt(today()),from,to,memo:$("#rf-m").value.trim(),st:"접수",thx:"",thx2:""});
+  S.refAsk=S.refAsk||{}; S.refAsk[from]=fmt(today()); REFQ.from=""; save(); toast("등록했습니다. 소개해 주신 분께 감사 인사를 보내세요"); render();
+}
+function refSt(id,v){const r=(S.refs||[]).find(x=>x.id===id); if(!r)return; r.st=v; save(); if(v==="계약")toast("축하합니다! 소개해 주신 분께 계약 감사 인사를 보내세요"); render();}
+function refThx(id,k){const r=(S.refs||[]).find(x=>x.id===id); if(!r)return; if(k==="done")r.thx2=fmt(today()); else r.thx=fmt(today()); save(); render();}
+function refDel(id){if(!confirm("이 소개 기록을 지울까요?"))return; S.refs=(S.refs||[]).filter(x=>x.id!==id); save(); render();}
+function refAskDone(i){const c=S.customers[i]; if(!c)return; S.refAsk=S.refAsk||{}; S.refAsk[c.name]=fmt(today()); save(); render();}
+function refGo(i){const c=S.customers[i]; REFQ.from=c?c.name:""; go("ref");}
+
+/* ---------- '📌 오늘 연락할 이유' 칸에 붙이기 ---------- */
+function refTodo(){
+  const T=today(), names=new Set(S.customers.map(c=>c.name)), ask={}, ci=n=>S.customers.findIndex(c=>c.name===n);
+  S.logs.forEach(l=>{if(l.link==="계약"&&names.has(l.name)){const d=pd(l.date); if(d&&dayDiff(T,d)<=14&&(!ask[l.name]||d>ask[l.name].d))ask[l.name]={d,why:"계약"};}});
+  (S.claims8||[]).forEach(x=>{if(x.got&&names.has(x.name)){const d=pd(x.got); if(d&&dayDiff(T,d)<=14&&(!ask[x.name]||d>ask[x.name].d))ask[x.name]={d,why:"보험금 수령"};}});
+  const asks=Object.entries(ask).filter(([n,a])=>{const done=S.refAsk&&pd(S.refAsk[n]); return !(done&&done>=a.d);});
+  const thx=(S.refs||[]).filter(r=>!r.thx||(r.st==="계약"&&!r.thx2));
+  if(!asks.length&&!thx.length)return "";
+  return `<div style="margin-top:8px"><b class="small" style="color:#2f5597">🌱 소개 (${asks.length+thx.length})</b>
+   ${asks.map(([n,a],k)=>`<div style="border-top:1px solid var(--line);padding:9px 0"><div class="row" style="justify-content:space-between;gap:6px"><div>🌱 소개 요청 타이밍 <b>${esc(n)}</b> <span class="small">· ${fmt(a.d)} ${a.why} 후</span></div>
+     <div class="row" style="gap:4px"><button class="b" onclick="copy(document.getElementById('rfa8-${k}').textContent)">📋 복사</button><button class="b ok" onclick="refAskDone(${ci(n)})">요청함</button><button class="b" onclick="refGo(${ci(n)})">소개 등록</button></div></div>
+     <div class="msg" id="rfa8-${k}" style="margin-top:6px">${esc(fill(REF_MSG.ask,S.customers[ci(n)]||{name:n}))}</div></div>`).join("")}
+   ${thx.map((r,k)=>{const kind=!r.thx?"thanks":"done"; return `<div style="border-top:1px solid var(--line);padding:9px 0"><div class="row" style="justify-content:space-between;gap:6px"><div>💐 ${kind==="done"?"계약 감사":"소개 감사"} <b>${esc(r.from)}</b> <span class="small">· ${esc(r.to)}님 소개</span></div>
+     <div class="row" style="gap:4px"><button class="b" onclick="copy(document.getElementById('rft8-${k}').textContent)">📋 복사</button><button class="b ok" onclick="refThx('${r.id}','${kind}')">보냄</button></div></div>
+     <div class="msg" id="rft8-${k}" style="margin-top:6px">${esc(refFill(REF_MSG[kind],r))}</div></div>`;}).join("")}</div>`;
+}
+window.TODO_EXTRA=(window.TODO_EXTRA||[]).concat([refTodo]);
+
+VIEWS.claim=vClaim; VIEWS.ref=vRef;
+(function(){const i=PAGES.findIndex(p=>p[0]==="fin"); PAGES.splice(i>=0?i+1:PAGES.length,0,["claim","보험금 찾기"],["ref","소개"]);})();
+/*ADDONMORE_END*/
 boot();
 </script>
 </body>
