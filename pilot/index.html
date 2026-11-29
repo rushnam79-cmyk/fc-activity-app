@@ -1395,6 +1395,136 @@ VIEWS.fin=vFin; VIEWS.rec=vRec; VIEWS.help=vHelp7;
 PAGES.splice(PAGES.findIndex(p=>p[0]==="dash")+1,0,["fin","재무설계"]);
 PAGES.splice(PAGES.findIndex(p=>p[0]==="corp")+1,0,["rec","리크루팅"]);
 /*ADDON75_END*/
+/*ADDON6_START*/
+/* ================= ⑥ 지점 조직관리: 출근 · 귀점 · 업적 (일·주·월 집계 + 코칭) ================= */
+/* FC: '오늘의 명단' 맨 위 카드에서 출근·귀점 버튼과 업적(계약 건수·월납 보험료) 입력
+   단장·팀장(서버판): '조직관리' 탭에서 오늘/이번 주/이번 달 집계와 코칭 제안
+   서버판에서 출근·귀점 시각은 서버 시각으로만 기록됨. 단독판은 이 기기에만 저장 */
+const SRV6=()=>typeof SERVER!=="undefined"&&SERVER&&typeof ME!=="undefined"&&!!ME;
+let DAY6=null, DAY6_DATE="";
+const hm6=t=>t?new Date(t).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"Asia/Seoul"}):"-";
+const monthStart6=()=>{const t=today();return fmt(new Date(t.getFullYear(),t.getMonth(),1));};
+async function loadDay6(){
+  const T=fmt(today()), M=monthStart6();
+  if(SRV6()){
+    try{const r=await sbFetch(`/rest/v1/daily_reports?select=*&fc_id=eq.${ME.id}&report_date=gte.${M}&order=report_date.desc`);
+      if(r.ok){const rows=await r.json();DAY6={today:rows.find(x=>x.report_date===T)||null,month:rows};DAY6_DATE=T;}}catch(e){}
+  }else{
+    S.daily=S.daily||{};
+    DAY6={today:S.daily[T]?Object.assign({report_date:T},S.daily[T]):null,month:Object.entries(S.daily).filter(([d])=>d>=M).map(([d,v])=>Object.assign({report_date:d},v))};DAY6_DATE=T;
+  }
+}
+function day6Html(){
+  const t=(DAY6&&DAY6.today)||{}, m=(DAY6&&DAY6.month)||[];
+  const att=m.filter(x=>x.checkin_at).length, k=m.reduce((a,x)=>a+(+x.contracts||0),0), p=m.reduce((a,x)=>a+(+x.premium||0),0);
+  return `<div class="card" id="day6" style="border-left:5px solid #2f5597"><div class="row" style="align-items:center">
+    <b>오늘 근무</b><span class="small">${fmt(today())}</span>
+    <span>출근 <b>${hm6(t.checkin_at)}</b></span><span>귀점 <b>${hm6(t.checkout_at)}</b></span>
+    <button class="b ${t.checkin_at?"":"pri"}" onclick="check6('in')" ${t.checkin_at?"disabled":""}>${t.checkin_at?"출근 완료":"출근"}</button>
+    <button class="b ${t.checkin_at&&!t.checkout_at?"pri":""}" onclick="check6('out')">${t.checkout_at?"귀점 다시":"귀점"}</button></div>
+   <div class="row" style="margin-top:8px;align-items:center"><span class="small">업적 입력</span>
+    <select id="d6-day"><option value="0">오늘</option><option value="1">어제</option></select>
+    <label>계약 <input id="d6-k" type="number" min="0" max="50" style="width:64px" value="${t.contracts||""}">건</label>
+    <label>월납 보험료 <input id="d6-p" type="number" min="0" style="width:84px" value="${t.premium||""}">만원</label>
+    <button class="b" onclick="perf6()">업적 저장</button>
+    <span class="small">이번 달: 출근 ${att}일 · 계약 ${k}건 · 보험료 ${p.toLocaleString()}만원</span></div>
+   ${SRV6()?"":`<p class="small" style="margin:6px 0 0">이 기기에만 저장됩니다(단독판).</p>`}</div>`;
+}
+async function check6(kind){
+  if(SRV6()){
+    try{const r=await sbFetch("/rest/v1/rpc/fc_check",{method:"POST",body:JSON.stringify({kind})});
+      if(!r.ok)throw 0; toast(kind==="in"?"출근 체크했습니다":"귀점 체크했습니다");}
+    catch(e){toast("서버에 연결할 수 없습니다. 인터넷 연결 후 다시 눌러 주세요");return;}
+  }else{
+    const T=fmt(today()); S.daily=S.daily||{}; const d=S.daily[T]=S.daily[T]||{contracts:0,premium:0};
+    if(kind==="in"){if(!d.checkin_at)d.checkin_at=new Date().toISOString();}else d.checkout_at=new Date().toISOString();
+    save(); toast(kind==="in"?"출근 체크했습니다":"귀점 체크했습니다");
+  }
+  await loadDay6(); refreshDay6();
+}
+async function perf6(){
+  const k=Math.round(+$("#d6-k").value||0), p=Math.round(+$("#d6-p").value||0), back=+$("#d6-day").value;
+  if(k<0||k>50){toast("계약 건수는 0~50 사이로 입력하세요");return;}
+  if(p<0||p>100000){toast("보험료는 0~100,000만원 사이로 입력하세요");return;}
+  const dd=today(); dd.setDate(dd.getDate()-back); const D=fmt(dd);
+  if(SRV6()){
+    try{const r=await sbFetch("/rest/v1/rpc/fc_perf",{method:"POST",body:JSON.stringify({p_date:D,p_contracts:k,p_premium:p})});
+      if(!r.ok)throw 0; toast(`${back?"어제":"오늘"} 업적을 저장했습니다`);}
+    catch(e){toast("저장하지 못했습니다. 인터넷 연결을 확인하세요");return;}
+  }else{S.daily=S.daily||{};const d=S.daily[D]=S.daily[D]||{};d.contracts=k;d.premium=p;save();toast(`${back?"어제":"오늘"} 업적을 저장했습니다`);}
+  await loadDay6(); refreshDay6();
+}
+function refreshDay6(){const e=$("#day6"); if(e)e.outerHTML=day6Html();}
+function vToday6(){
+  vToday();
+  if(SRV6()&&ME.role!=="fc")return;           // 단장·팀장 계정은 근무 카드 없음
+  const box=document.createElement("div"); box.innerHTML=day6Html(); $("#main").prepend(box.firstElementChild);
+  if(!DAY6||DAY6_DATE!==fmt(today()))loadDay6().then(refreshDay6);
+}
+VIEWS.today=vToday6;
+
+/* ---- 단장·팀장: 조직관리 탭 (서버판) ---- */
+let ORG={period:"today"};
+const ORG_COACH={
+  absent:"{FC}님, 오늘 출근 체크가 아직 없습니다. 출근하셨다면 앱의 '출근' 버튼을 눌러 주세요. 외근이라면 알려 주세요.",
+  late:"{FC}님, 이번 기간 출근이 기준 시각보다 늦은 날이 {n}일 있었습니다. 아침 첫 연락 시간을 같이 정해서 하루 리듬을 잡아 봐요.",
+  ret:"{FC}님, 귀점(하루 마감) 체크가 자주 빠지고 있습니다. 하루를 마칠 때 '귀점' 버튼과 업적 입력을 함께 해 주세요.",
+  close:"{FC}님, 고객 연락({c}건)은 꾸준한데 계약 연결이 아직 없습니다. 재무설계 요약지로 1순위를 정하고, 클로징 멘트(선택지 제시 · 다음 약속)를 같이 연습해 봐요.",
+  praise:"{FC}님, 이번 기간 계약 {k}건 축하드립니다! 어떤 흐름으로 성사됐는지 팀에 공유해 주시면 큰 도움이 됩니다."
+};
+function orgRange(){const t=today(); if(ORG.period==="week")return [fmt(weekStart(t)),fmt(t)]; if(ORG.period==="month")return [monthStart6(),fmt(t)]; return [fmt(t),fmt(t)];}
+function bizDays(a,b){let n=0;for(let d=pd(a);d<=pd(b);d.setDate(d.getDate()+1)){const w=d.getDay();if(w>0&&w<6)n++;}return Math.max(1,n);}
+async function vOrg(){
+  const late=(()=>{try{return localStorage.getItem("fcapp.late")||"09:00";}catch(e){return "09:00";}})();
+  const [from,to]=orgRange(), PT=[["today","오늘"],["week","이번 주"],["month","이번 달"]];
+  $("#main").innerHTML=`<div class="row" style="margin-bottom:8px"><h2 style="margin:0">⑥ 지점 조직관리</h2><span class="small">${from===to?from:from+" ~ "+to}</span><span style="flex:1"></span>
+    ${PT.map(([k,n])=>`<button class="chip ${ORG.period===k?"on":""}" onclick="ORG.period='${k}';render()">${n}</button>`).join("")}
+    <label class="small">출근 기준 <input type="time" value="${late}" onchange="try{localStorage.setItem('fcapp.late',this.value)}catch(e){};render()"></label></div><div id="org-body"><div class="card empty">불러오는 중…</div></div>`;
+  let fcs,days;
+  try{[fcs,days]=await Promise.all([rpc("org_summary",{d_from:from,d_to:to,p_late:late}),rpc("org_daily",{d_from:from,d_to:to,p_late:late})]);}
+  catch(e){$("#org-body").innerHTML=`<div class="card empty">불러오지 못했습니다. 서버에 조직관리 설정(schema_06_org.sql)이 적용됐는지, 인터넷 연결을 확인하세요.</div>`;return;}
+  const N=fcs.length, sm=k=>fcs.reduce((a,f)=>a+(+f[k]||0),0), isToday=ORG.period==="today", lateT=late+":00";
+  const lateOf=f=>f.today_in&&new Date(f.today_in).toLocaleTimeString("en-GB",{timeZone:"Asia/Seoul",hour12:false})>lateT;
+  const items=[];
+  fcs.forEach(f=>{const nm=f.name||f.emp_no, put=(k,t,extra)=>items.push({f,k,t,msg:ORG_COACH[k].replace(/\{FC\}/g,nm).replace("{n}",f.late_days).replace("{c}",f.contacts).replace("{k}",f.contracts)});
+    if(isToday&&!f.today_in)put("absent","미출근");
+    if(!isToday&&f.late_days>=3)put("late",`지각 ${f.late_days}일`);
+    if(!isToday&&f.attend_days>=3&&f.return_days/f.attend_days<0.5)put("ret",`귀점 ${f.return_days}/${f.attend_days}일`);
+    if(!isToday&&f.contacts>=15&&f.contracts===0)put("close",`연락 ${f.contacts}건·계약 0`);
+    if(f.contracts>=1)put("praise",`계약 ${f.contracts}건`);});
+  window.ORGM=items.map(x=>x.msg); window.ORGF=fcs;
+  const need=items.filter(x=>x.k!=="praise"), good=items.filter(x=>x.k==="praise");
+  let kpi;
+  if(isToday){const att=fcs.filter(f=>f.today_in).length, lt=fcs.filter(lateOf).length, rt=fcs.filter(f=>f.today_out).length;
+    kpi=[[`${att}/${N}`,"출근"],[lt,"지각"],[N-att,"미출근"],[rt,"귀점"],[sm("contracts")+"건","계약"],[sm("premium").toLocaleString()+"만원","월납 보험료"],[sm("contacts"),"고객 연락"]];}
+  else{const bd=bizDays(from,to), att=sm("attend_days");
+    kpi=[[N?Math.round(att/(N*bd)*100)+"%":"-","출근률(평일 "+bd+"일)"],[sm("late_days"),"지각(건)"],[att?Math.round(sm("return_days")/att*100)+"%":"-","귀점 등록률"],[sm("contracts")+"건","계약"],[sm("premium").toLocaleString()+"만원","월납 보험료"],[sm("contacts"),"고객 연락"]];}
+  const teams={}; fcs.forEach(f=>{(teams[f.team||"팀 미지정"]=teams[f.team||"팀 미지정"]||[]).push(f);});
+  const tiles=isToday?Object.keys(teams).sort().map(t=>`<div class="small" style="margin-top:6px"><b>${esc(t)}</b> · ${teams[t].filter(f=>f.today_in).length}/${teams[t].length}명 출근</div><div class="tiles">${teams[t].map(f=>{const st=!f.today_in?"red":lateOf(f)?"orange":"green";
+     return `<div class="tile sev-${st}" title="${esc(f.name)}"><b>${f.today_in?hm6(f.today_in):"미출근"}</b>${f.today_out?" ✓":""}<small>${esc(f.name||f.emp_no)}</small></div>`;}).join("")}</div>`).join(""):"";
+  $("#org-body").innerHTML=`<div class="kpi">${kpi.map(k=>`<div><b>${k[0]}</b><span>${k[1]}</span></div>`).join("")}</div>
+   ${isToday?`<div class="card"><b>오늘 출근 현황</b> <span class="small">· 🟩정상 🟧지각 🟥미출근 · ✓는 귀점 완료</span>${tiles||'<div class="small">직원이 없습니다.</div>'}</div>`:""}
+   <div class="card"><b>확인할 직원</b> <span class="small">(${need.length}건)</span>${need.length?need.map(x=>`<div class="lrow"><span style="min-width:110px"><b>${esc(x.f.name||x.f.emp_no)}</b> <span class="small">${esc(x.f.team)}</span></span><span class="badge" style="background:#fff3cd">${esc(x.t)}</span><span style="flex:1"></span><button class="b" onclick="copy(ORGM[${items.indexOf(x)}])">📋 코칭 멘트</button></div>`).join(""):`<div class="small" style="padding:6px 0">확인이 필요한 직원이 없습니다 🎉</div>`}</div>
+   ${good.length?`<div class="card" style="border-left:5px solid #2e7d32"><b>칭찬할 직원</b>${good.map(x=>`<div class="lrow"><span style="min-width:110px"><b>${esc(x.f.name||x.f.emp_no)}</b> <span class="small">${esc(x.f.team)}</span></span><span class="badge" style="background:#c8e6c9">${esc(x.t)} · ${(+x.f.premium).toLocaleString()}만원</span><span style="flex:1"></span><button class="b" onclick="copy(ORGM[${items.indexOf(x)}])">📋 칭찬 멘트</button></div>`).join("")}</div>`:""}
+   <details class="card" ${isToday?"":"open"}><summary style="cursor:pointer"><b>직원별 표</b> <button class="b noprint" style="margin-left:8px" onclick="event.preventDefault();orgCsv()">엑셀용 CSV</button></summary>
+    <div class="tw" style="margin-top:8px"><table><tr><th>팀</th><th>직원</th>${isToday?"<th>출근</th><th>귀점</th>":"<th>출근일</th><th>지각</th><th>귀점</th>"}<th>계약</th><th>보험료(만원)</th><th>고객 연락</th></tr>
+    ${fcs.map(f=>`<tr><td>${esc(f.team)}</td><td><b>${esc(f.name||f.emp_no)}</b> <span class="small">${esc(f.emp_no)}</span></td>${isToday?`<td>${hm6(f.today_in)}${lateOf(f)?" (지각)":""}</td><td>${hm6(f.today_out)}</td>`:`<td>${f.attend_days}</td><td>${f.late_days}</td><td>${f.return_days}</td>`}<td>${f.contracts}</td><td>${(+f.premium).toLocaleString()}</td><td>${f.contacts}</td></tr>`).join("")}</table></div></details>
+   ${!isToday?`<details class="card"><summary style="cursor:pointer"><b>일별 추이</b></summary><div class="tw" style="margin-top:8px"><table><tr><th>날짜</th><th>출근</th><th>지각</th><th>귀점</th><th>계약</th><th>보험료(만원)</th><th>고객 연락</th></tr>${days.map(d=>`<tr><td>${esc(String(d.day).slice(0,10))}</td><td>${d.attend}</td><td>${d.late}</td><td>${d.returned}</td><td>${d.contracts}</td><td>${(+d.premium).toLocaleString()}</td><td>${d.contacts}</td></tr>`).join("")}</table></div></details>`:""}
+   <p class="small">출근·귀점은 직원이 앱에서 누른 서버 시각 기준이고, 업적은 직원이 입력한 값입니다. 출근 기준 시각은 이 기기에만 저장됩니다.</p>`;
+}
+function orgCsv(){
+  const rows=[["팀","이름","사번","출근일","지각","귀점","계약","보험료(만원)","고객연락","오늘출근","오늘귀점"],...(window.ORGF||[]).map(f=>[f.team,f.name,f.emp_no,f.attend_days,f.late_days,f.return_days,f.contracts,f.premium,f.contacts,hm6(f.today_in),hm6(f.today_out)])];
+  download(`조직관리_${ORG.period}_${fmt(today())}.csv`,rows.map(r=>r.map(v=>`"${String(v==null?"":v).replace(/"/g,'""')}"`).join(",")).join("\r\n"),"text/csv");
+}
+if(typeof enter==="function"){
+  VIEWS.org=vOrg;
+  const _enter6=enter;
+  enter=async function(){
+    if(ME&&ME.role!=="fc"&&!PAGES.some(p=>p[0]==="org")){const i=PAGES.findIndex(p=>p[0]==="dash");PAGES.splice(i+1,0,["org","조직관리"]);}
+    DAY6=null; return _enter6();
+  };
+}
+/*ADDON6_END*/
 boot();
 </script>
 </body>
