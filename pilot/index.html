@@ -1551,7 +1551,7 @@ function crmBuild(data){
   (data.analyses||[]).forEach(a=>{const k=a.customer_id; if(!latest[k]||String(a.analyzed_on)>String(latest[k].analyzed_on))latest[k]=a;});
   (data.contacts||[]).forEach(x=>{const d=crmDate(x.contacted_on);if(d&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
   (data.consults||[]).forEach(x=>{const d=crmDate(x.date);if(d&&d<=fmt(today())&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
-  const rows=[], cov={}, ev={}, clm={};
+  const rows=[], cov={}, ev={}, clm={}, fam={};
   (data.claims||[]).forEach(x=>{if(x.status==="지급 완료"||!crmDate(x.accident_on))return;(clm[x.customer_id]=clm[x.customer_id]||[]).push({acc:crmDate(x.accident_on),label:[x.insurer,x.coverage||x.cause].filter(Boolean).join(" ")});});
   (data.customers||[]).forEach(c=>{
     const name=String(c.name||"").trim(); if(!name)return; const a=latest[c.id];
@@ -1559,10 +1559,12 @@ function crmBuild(data){
       cars:((c.profile&&c.profile.vehicles)||[]).filter(v=>crmDate(v.expiry)).map(v=>({end:crmDate(v.expiry),label:[v.model||v.kind,v.insurer].filter(Boolean).join(" ")})),
       claims:clm[c.id]||[]};
     if(e.contracts.length||e.cars.length||e.claims.length)ev[name]=e;
+    const fm=((c.profile&&c.profile.family)||[]).filter(x=>x&&x.name).map(x=>({rel:String(x.relation||""),name:String(x.name).trim(),birth:crmDate(x.birth),insured:String(x.insured||"").slice(0,60)}));
+    if(fm.length)fam[name]=fm;
     rows.push(crmRowFrom(name,crmDate(c.birthday),(c.profile&&c.profile.gender)||(a&&a.gender)||"",a,lastC[c.id]||""));
     if(a&&Array.isArray(a.items)&&a.items.length)cov[name]=crmCovFrom(a);
   });
-  return {rows,cov,ev,customers:(data.customers||[]).length,analyses:(data.analyses||[]).length};
+  return {rows,cov,ev,fam,customers:(data.customers||[]).length,analyses:(data.analyses||[]).length};
 }
 /* 보장분석(고객관리 분석 또는 PDF에서 읽은 보고서) → 명단 한 줄 / 보장 금액 */
 function crmRowFrom(name,birth,gender,a,last){
@@ -1618,7 +1620,7 @@ function crmApply(){
   const rows=CRM_PREVIEW.rows; let add=0, upd=0;
   if(mode==="replace"){if(S.customers.length&&!confirm(`지금 명단 ${S.customers.length}명을 고객관리 명단 ${rows.length}명으로 모두 바꿀까요? (활동기록은 유지)`))return; S.customers=rows.map(r=>Object.assign({},r)); add=rows.length;}
   else ({add,upd}=crmMerge(rows));
-  S.crmCov=Object.assign(mode==="replace"?{}:(S.crmCov||{}),CRM_PREVIEW.cov); S.crmEv=Object.assign(mode==="replace"?{}:(S.crmEv||{}),CRM_PREVIEW.ev||{}); S.crmAt=fmt(today()); save();
+  S.crmCov=Object.assign(mode==="replace"?{}:(S.crmCov||{}),CRM_PREVIEW.cov); S.crmEv=Object.assign(mode==="replace"?{}:(S.crmEv||{}),CRM_PREVIEW.ev||{}); S.crmFam=Object.assign(mode==="replace"?{}:(S.crmFam||{}),CRM_PREVIEW.fam||{}); S.crmAt=fmt(today()); save();
   toast(`고객관리에서 ${add}명 추가, ${upd}명 갱신했습니다`); CRM_PREVIEW=null;
   if(typeof syncSoon==="function")syncSoon(); go("today");
 }
@@ -1654,7 +1656,7 @@ async function crmAutoRead(){
   }finally{db.close();}
 }
 function crmHash(d){
-  const s=JSON.stringify([d.customers.map(c=>[c.id,c.name,c.birthday,c.profile&&c.profile.gender]),d.analyses.map(a=>[a.id,a.customer_id,a.analyzed_on,a.monthly_total]),d.contacts.map(c=>[c.id,c.customer_id,c.date]),(d.claims||[]).map(x=>[x.id,x.accident_on,x.status]),d.customers.map(c=>((c.profile&&c.profile.vehicles)||[]).map(v=>v.expiry))]);
+  const s=JSON.stringify([d.customers.map(c=>[c.id,c.name,c.birthday,c.profile&&c.profile.gender]),d.analyses.map(a=>[a.id,a.customer_id,a.analyzed_on,a.monthly_total]),d.contacts.map(c=>[c.id,c.customer_id,c.date]),(d.claims||[]).map(x=>[x.id,x.accident_on,x.status]),d.customers.map(c=>((c.profile&&c.profile.vehicles)||[]).map(v=>v.expiry)),d.customers.map(c=>((c.profile&&c.profile.family)||[]).map(x=>[x.relation,x.name,x.insured]))]);
   let h=0; for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0; return s.length+":"+h;
 }
 let CRM_SYNC_BUSY=false;
@@ -1668,7 +1670,7 @@ async function crmAutoSync(manual){
     if(!d||!d.customers.length){if(manual)toast("이 브라우저에서 고객관리 자료를 찾지 못했습니다. 고객관리를 같은 브라우저에서 열어 고객을 넣어 주세요.");return;}
     const sig=crmHash(d); if(!manual&&sig===S.crmSig)return;
     const p=crmBuild(d), r=crmMerge(p.rows);
-    S.crmCov=Object.assign(S.crmCov||{},p.cov); S.crmEv=Object.assign(S.crmEv||{},p.ev||{}); S.crmSig=sig; S.crmAt=fmt(today()); S.crmAutoAt=new Date().toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); S.crmAutoN=p.rows.length; save();
+    S.crmCov=Object.assign(S.crmCov||{},p.cov); S.crmEv=Object.assign(S.crmEv||{},p.ev||{}); S.crmFam=Object.assign(S.crmFam||{},p.fam||{}); S.crmSig=sig; S.crmAt=fmt(today()); S.crmAutoAt=new Date().toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); S.crmAutoN=p.rows.length; save();
     if(r.add||r.upd||manual)toast(`🔗 고객관리 자동 연동: ${r.add}명 추가, ${r.upd}명 갱신`);
     if(r.add||r.upd){if(typeof syncSoon==="function")syncSoon(); if(typeof page!=="undefined"&&["today","list","data"].includes(page))render();}
     else if(manual&&typeof page!=="undefined"&&page==="data")render();
@@ -2071,6 +2073,120 @@ window.TODO_EXTRA=(window.TODO_EXTRA||[]).concat([refTodo]);
 VIEWS.claim=vClaim; VIEWS.ref=vRef;
 (function(){const i=PAGES.findIndex(p=>p[0]==="fin"); PAGES.splice(i>=0?i+1:PAGES.length,0,["claim","보험금 찾기"],["ref","소개"]);})();
 /*ADDONMORE_END*/
+/*ADDONMORE2_START*/
+/* ================= ⑥ 가족 보장 지도 · ⑦ 단장용 단계별 전환율 (2026-11-29) =================
+ * ⑥ 고객관리 '고객 정보'의 가족(S.crmFam)과 각 가족의 보장분석(S.crmCov, 같은 이름의 고객)을 한 표로 — 6대 핵심 보장의 표준 대비 %.
+ *    보장분석이 없는 가족이 많은 고객을 '가족 증권 점검 제안 대상'으로 모아 준다. 이 기기 안의 자료만 쓴다.
+ * ⑦ 단장·팀장: 연락 → 응답 → 미팅 → 리포트 → 계약 단계별 비율을 직원마다 지점 평균과 비교해 '어디서 막히는지'와 맞춤 코칭 멘트를 보여 준다.
+ *    서버에 이미 있는 집계(fc_summary, org_summary)만 쓴다(고객 정보 없음). */
+const FAM_COLS=[["일반암 진단",/^일반암진단/],["뇌혈관 진단",/뇌혈관진단|뇌졸중진단|뇌출혈진단/],["심장 진단",/허혈성심장|급성심근경색/],["질병 입원",/^질병입원비|^질병입원일당/],["질병 수술",/^질병수술/],["질병 사망",/^질병사망/]];
+let FAMQ="";
+function famCell(name,re){
+  const cv=S.crmCov&&S.crmCov[name]; if(!cv)return null;
+  let best=null; (cv.items||[]).forEach(it=>{const k=String(it.name||"").replace(/\s/g,""); if(re.test(k)){const rec=+it.rec||0,cur=+it.cur||0,p=rec>0?Math.round(cur/rec*100):(cur>0?100:0); if(!best||p>best.p)best={p,cur,rec};}});
+  return best||{p:0,cur:0,rec:0};
+}
+function famBadge(c){
+  if(c===null)return `<td style="background:#f1f3f6;color:#8a93a6;text-align:center" class="small">분석 없음</td>`;
+  const bg=c.p>=100?"#e8f5e9":c.p>=50?"#fff3e0":"#fdecea", fg=c.p>=100?"#2e7d32":c.p>=50?"#ef6c00":"#c62828";
+  return `<td style="background:${bg};color:${fg};text-align:center;font-weight:bold">${c.cur?c.p+"%":"없음"}<div class="small" style="font-weight:normal;color:#666">${c.cur?c.cur.toLocaleString()+"만":""}</div></td>`;
+}
+function famList(){ // 가족 증권 점검 제안 대상
+  return Object.entries(S.crmFam||{}).filter(([n])=>S.customers.some(c=>c.name===n)).map(([n,fm])=>{
+    const no=fm.filter(m=>!(S.crmCov&&S.crmCov[m.name])); return {name:n,fam:fm.length,no:no.length,who:no.map(m=>m.rel||m.name)};
+  }).filter(x=>x.no>0).sort((a,b)=>b.no-a.no||b.fam-a.fam);
+}
+function famMsg(name){
+  const fm=(S.crmFam&&S.crmFam[name])||[], no=fm.filter(m=>!(S.crmCov&&S.crmCov[m.name]));
+  const who=no.slice(0,3).map(m=>(m.rel?m.rel+" ":"")+m.name+"님").join(", ");
+  return `${name}님, 지난번 점검해 드린 것처럼 가족분들 보험도 한 번에 보면 겹치는 보장과 빠진 보장이 훨씬 잘 보입니다. ${who?who+" 증권도 ":"가족분들 증권도 "}함께 점검해서 가족 보장 지도를 한 장으로 정리해 드릴까요? 부담 없이 보시기만 하셔도 됩니다. - ${S.set.fc} 드림`;
+}
+function vFam(){
+  const list=famList(), names=Object.keys(S.crmFam||{}).filter(n=>S.customers.some(c=>c.name===n));
+  if(!FAMQ&&names.length)FAMQ=(list[0]||{}).name||names[0];
+  const fm=(S.crmFam&&S.crmFam[FAMQ])||[];
+  const people=FAMQ?[{rel:"본인",name:FAMQ,insured:""},...fm]:[];
+  const noCnt=people.filter(m=>!(S.crmCov&&S.crmCov[m.name])).length;
+  $("#main").innerHTML=`<h2>👨‍👩‍👧 가족 보장 지도</h2>
+  <p class="hint">고객관리 <b>[고객 상담 → 고객 정보]</b>에 입력한 가족과, 가족 각자의 보장분석을 한 표로 보여 줍니다. 가족 이름이 고객관리 고객 이름과 같으면 그 보장분석을 씁니다. 숫자는 표준 금액 대비 %입니다.</p>
+  ${names.length?"":`<div class="card empty">아직 가족 정보가 없습니다. 고객관리에서 고객의 가족을 입력하면(자동 연동) 여기에 나옵니다.</div>`}
+  ${list.length?`<div class="card" style="border-left:5px solid #2f5597"><b>📋 가족 증권 점검 제안 대상</b> <span class="small">(보장분석이 없는 가족이 있는 고객 ${list.length}명)</span>
+   <div style="margin-top:6px">${list.slice(0,12).map(x=>`<button class="chip ${x.name===FAMQ?"on":""}" onclick="FAMQ=${JSON.stringify(x.name).replace(/"/g,"&quot;")};render()">${esc(x.name)} · 미확인 ${x.no}/${x.fam}명</button>`).join(" ")}</div></div>`:""}
+  ${names.length?`<div class="card"><div class="row" style="gap:8px;align-items:center"><b>고객</b><select onchange="FAMQ=this.value;render()">${names.map(n=>`<option${n===FAMQ?" selected":""}>${esc(n)}</option>`).join("")}</select>
+    <span class="small">가족 ${fm.length}명 · 보장분석 없음 ${noCnt}명</span></div>
+   <div class="tw" style="margin-top:10px"><table><tr><th>관계</th><th>이름</th>${FAM_COLS.map(c=>`<th style="text-align:center">${c[0]}</th>`).join("")}<th>가입 보험(메모)</th></tr>
+   ${people.map(m=>`<tr><td>${esc(m.rel||"-")}</td><td><b>${esc(m.name)}</b>${m.birth?`<div class="small">${esc(m.birth)}</div>`:""}</td>${FAM_COLS.map(c=>famBadge(famCell(m.name,c[1]))).join("")}<td class="small">${esc(m.insured||"")}</td></tr>`).join("")}</table></div>
+   <p class="small" style="margin:6px 0 0">초록 100% 이상 · 주황 50~99% · 빨강 50% 미만 · 회색 보장분석 없음(가족 증권을 받아 고객관리에 PDF로 넣으면 채워집니다)</p>
+   ${noCnt?`<div class="msg" id="fam-msg" style="margin-top:8px">${esc(famMsg(FAMQ))}</div><div class="row" style="margin-top:6px"><button class="b" onclick="copy($('#fam-msg').textContent)">📋 가족 점검 제안 문자 복사</button></div>`:""}</div>`:""}`;
+}
+VIEWS.fam=vFam;
+(function(){const i=PAGES.findIndex(p=>p[0]==="ref"); PAGES.splice(i>=0?i+1:PAGES.length,0,["fam","가족 보장"]);})();
+
+/* ---------- ⑦ 단계별 전환율 (서버판 · 단장·팀장) ---------- */
+const FN_ST=[["contacts","연락"],["ok","응답"],["meetings","미팅"],["reports","리포트"],["contracts","계약"]];
+const FN_COACH={
+  contacts:"{FC}님, 이번 기간 고객 연락이 {v}건으로 지점 평균({avg}건)보다 적습니다. 아침에 오늘의 명단 위 10명만 먼저 연락하는 습관부터 같이 잡아 봐요.",
+  ok:"{FC}님, 연락 대비 응답률이 {v}%로 지점 평균({avg}%)보다 낮습니다. 전화 전에 '보장 점검 문자'를 먼저 보내고, 연락 시간대를 점심·저녁으로 바꿔 보세요.",
+  meetings:"{FC}님, 응답은 받는데 미팅 연결이 {v}%(평균 {avg}%)입니다. 통화 끝에 '5분만 보장 점검해 드릴게요, 언제가 편하세요?'처럼 선택지로 약속을 잡는 연습을 롤플레잉에서 해 봐요.",
+  reports:"{FC}님, 미팅 대비 리포트 전달이 {v}%(평균 {avg}%)입니다. 미팅 때 고객용 요약지나 재무설계 1장을 꼭 남기고 [상세 기록]에 '리포트 전달'을 체크해 주세요.",
+  contracts:"{FC}님, 미팅 대비 계약이 {v}%(평균 {avg}%)입니다. 보완 1순위 하나에 집중해 제안하고, 마지막에 '이번 주에 진행할까요, 다음 주가 편하세요?'처럼 다음 약속까지 정하는 클로징을 같이 연습해 봐요.",
+};
+let FN={period:"month"};
+function fnRates(f){ // 각 단계 비율: 응답=응답/연락, 미팅=미팅/응답, 리포트=리포트/미팅, 계약=계약/미팅
+  const r=(a,b)=>b>0?Math.min(100,Math.round(a/b*100)):null; // 업적·응답 기록 방식상 100%를 넘을 수 있어 100%로 표시
+  return {ok:r(f.ok,f.contacts),meetings:r(f.meetings,f.ok),reports:r(f.reports,f.meetings),contracts:r(f.contracts,f.meetings)};
+}
+function fnWeak(f,avg,avgR,noCtr){ // 가장 많이 처지는 단계(표본이 충분할 때만)
+  if(f.contacts<avg.contacts*0.5&&avg.contacts>=5)return ["contacts",f.contacts,Math.round(avg.contacts),1-f.contacts/avg.contacts];
+  const R=fnRates(f), cand=[];
+  if(f.contacts>=10&&R.ok!=null&&avgR.ok!=null)cand.push(["ok",R.ok,avgR.ok]);
+  if(f.ok>=5&&R.meetings!=null&&avgR.meetings!=null)cand.push(["meetings",R.meetings,avgR.meetings]);
+  if(f.meetings>=3&&R.reports!=null&&avgR.reports!=null)cand.push(["reports",R.reports,avgR.reports]);
+  if(!noCtr&&f.meetings>=6&&R.contracts!=null&&avgR.contracts!=null)cand.push(["contracts",R.contracts,avgR.contracts]);
+  const gaps=cand.map(x=>[...x,x[2]?(x[2]-x[1])/x[2]:0]).filter(x=>x[3]>=0.4).sort((a,b)=>b[3]-a[3]);
+  return gaps[0]||null;
+}
+async function vFunnel(){
+  const t=today(), from=FN.period==="week"?fmt(weekStart(t)):FN.period==="four"?fmt(new Date(t.getFullYear(),t.getMonth(),t.getDate()-27)):fmt(new Date(t.getFullYear(),t.getMonth(),1)), to=fmt(t);
+  const PT=[["week","이번 주"],["month","이번 달"],["four","최근 4주"]];
+  $("#main").innerHTML=`<div class="row" style="margin-bottom:8px"><h2 style="margin:0">📊 단계별 전환율</h2><span class="small">${esc(from)} ~ ${esc(to)}</span><span style="flex:1"></span>
+    ${PT.map(([k,n])=>`<button class="chip ${FN.period===k?"on":""}" onclick="FN.period='${k}';render()">${n}</button>`).join("")}</div><div id="fn-body"><div class="card empty">불러오는 중…</div></div>`;
+  let fcs,org;
+  try{[fcs,org]=await Promise.all([rpc("fc_summary",{d_from:from,d_to:to}),rpc("org_summary",{d_from:from,d_to:to,p_late:"09:00"})]);}
+  catch(e){$("#fn-body").innerHTML=`<div class="card empty">불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.</div>`;return;}
+  if(page!=="funnel")return;
+  const ctr={}; (org||[]).forEach(o=>{ctr[o.fc_id]=+o.contracts||0;});
+  const rows=(fcs||[]).filter(f=>f.role==="fc").map(f=>({id:f.fc_id,name:f.name||f.emp_no,team:f.team||"",contacts:+f.contacts||0,ok:+f.ok||0,meetings:+f.meetings||0,reports:+f.reports||0,contracts:ctr[f.fc_id]||0}));
+  const act=rows.filter(f=>f.contacts>0), N=act.length||1, sum=k=>rows.reduce((a,f)=>a+f[k],0);
+  const tot={contacts:sum("contacts"),ok:sum("ok"),meetings:sum("meetings"),reports:sum("reports"),contracts:sum("contracts")};
+  const avg={contacts:tot.contacts/N}, avgR=fnRates(tot);
+  const mx=Math.max(1,tot.contacts);
+  const bars=FN_ST.map(([k,n],i)=>{const v=tot[k], w=Math.max(2,Math.round(v/mx*100)); const rate=i===0?"":`<span class="small"> · ${k==="ok"?"연락의":k==="meetings"?"응답의":"미팅의"} ${avgR[k]==null?"-":avgR[k]+"%"}</span>`;
+    return `<div style="display:flex;align-items:center;gap:8px;margin:5px 0"><div style="width:58px;font-weight:bold">${n}</div><div style="flex:1;background:#eef2f8;border-radius:6px"><div style="width:${w}%;background:${["#2f5597","#3f6fb5","#5b8bd0","#7fa6de","#2e7d32"][i]};color:#fff;border-radius:6px;padding:4px 8px;font-size:13px;white-space:nowrap">${v.toLocaleString()}</div></div><div style="width:120px">${rate}</div></div>`;}).join("");
+  const noCtr=act.length>=3&&act.filter(f=>f.contracts>0).length/act.length<0.3; // 업적 입력이 적으면 계약 단계는 판단 보류
+  const items=rows.map(f=>({f,R:fnRates(f),w:fnWeak(f,avg,avgR,noCtr)}));
+  const need=items.filter(x=>x.w).sort((a,b)=>b.w[3]-a.w[3]);
+  window.FNW=need.map(x=>x.w[0]+":"+x.w[1]+"/"+x.w[2]); window.FNM=need.map(x=>FN_COACH[x.w[0]].replace(/\{FC\}/g,x.f.name).replace("{v}",x.w[1]).replace("{avg}",x.w[2]));
+  const pc=v=>v==null?"-":v+"%";
+  const cell=(x,k)=>{const v=x.R[k], a=avgR[k], low=x.w&&x.w[0]===k; return `<td style="text-align:center${low?";background:#fdecea;color:#c62828;font-weight:bold":""}">${pc(v)}</td>`;};
+  $("#fn-body").innerHTML=`<div class="card"><b>지점 전체 흐름</b> <span class="small">(직원 ${rows.length}명 · 기록 있는 직원 ${act.length}명)</span><div style="margin-top:8px">${bars}</div>
+    <p class="small" style="margin:6px 0 0">응답 = 결과 ○ 기록, 미팅 = 미팅 기록, 리포트 = 리포트 전달 체크, 계약 = 직원이 입력한 업적(계약 건수). 고객 정보는 쓰지 않습니다.</p></div>
+   <div class="card"><b>🎯 어디서 막히는지 — 맞춤 코칭</b> ${noCtr?`<div class="small" style="color:#ef6c00;margin-top:4px">※ 계약(업적)을 입력한 직원이 30% 미만이라 계약 단계는 판단하지 않았습니다. 직원들에게 [업적 저장]을 안내해 주세요.</div>`:""}<span class="small">(지점 평균보다 크게 낮은 단계 · ${need.length}명 · 심한 순)</span>
+    ${need.length?need.map((x,i)=>(i===10?`<details><summary class="small" style="cursor:pointer;padding:6px 0">나머지 ${need.length-10}명 더 보기</summary>`:"")+`<div class="lrow" style="display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:7px 0"><span style="min-width:110px"><b>${esc(x.f.name)}</b> <span class="small">${esc(x.f.team)}</span></span>
+      <span class="badge" style="background:#fdecea;color:#c62828">${FN_ST.find(s=>s[0]===x.w[0])[1]} ${x.w[0]==="contacts"?x.w[1]+"건":x.w[1]+"%"} (평균 ${x.w[2]}${x.w[0]==="contacts"?"건":"%"})</span>
+      <span class="small" style="flex:1">${esc(window.FNM[i].replace(/^[^,]+, /,""))}</span><button class="b" onclick="copy(window.FNM[${i}])">📋 코칭 멘트</button></div>`).join("")+(need.length>10?"</details>":""):`<p class="small">눈에 띄게 막힌 직원이 없습니다. 👍</p>`}</div>
+   <div class="card"><b>직원별 단계 비율</b><div class="tw" style="margin-top:8px"><table><tr><th>팀</th><th>이름</th><th style="text-align:center">연락</th><th style="text-align:center">응답률</th><th style="text-align:center">미팅 전환</th><th style="text-align:center">리포트</th><th style="text-align:center">계약 전환</th><th style="text-align:center">계약</th></tr>
+    <tr style="background:#eef2f8"><td colspan="2"><b>지점 평균</b></td><td style="text-align:center">${Math.round(avg.contacts)}</td><td style="text-align:center">${pc(avgR.ok)}</td><td style="text-align:center">${pc(avgR.meetings)}</td><td style="text-align:center">${pc(avgR.reports)}</td><td style="text-align:center">${pc(avgR.contracts)}</td><td style="text-align:center">${tot.contracts}</td></tr>
+    ${items.sort((a,b)=>a.f.team.localeCompare(b.f.team)||b.f.contacts-a.f.contacts).map(x=>`<tr><td>${esc(x.f.team)}</td><td>${esc(x.f.name)}</td><td style="text-align:center${x.w&&x.w[0]==="contacts"?";background:#fdecea;color:#c62828;font-weight:bold":""}">${x.f.contacts}</td>${cell(x,"ok")}${cell(x,"meetings")}${cell(x,"reports")}${cell(x,"contracts")}<td style="text-align:center">${x.f.contracts}</td></tr>`).join("")}</table></div>
+    <p class="small" style="margin:6px 0 0">빨간 칸 = 그 직원이 가장 많이 막히는 단계(지점 평균보다 40% 이상 낮음, 연락은 평균의 절반 미만). 표본이 적으면(연락 10건·응답 5건·미팅 3건, 계약은 미팅 6건 미만) 판단하지 않습니다.</p></div>`;
+}
+if(typeof SERVER!=="undefined"){
+  VIEWS.funnel=vFunnel;
+  if(typeof enter==="function"){const _e7=enter; enter=async function(){const r=await _e7.apply(this,arguments);
+    if(ME&&ME.role!=="fc"&&!PAGES.some(p=>p[0]==="funnel")){const i=PAGES.findIndex(p=>p[0]==="org"); PAGES.splice(i>=0?i+1:PAGES.length,0,["funnel","전환율"]); nav();}
+    return r;};}
+}
+/*ADDONMORE2_END*/
 boot();
 </script>
 </body>
