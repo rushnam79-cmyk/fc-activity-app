@@ -1525,6 +1525,116 @@ if(typeof enter==="function"){
   };
 }
 /*ADDON6_END*/
+/*ADDONCRM_START*/
+/* ================= 고객관리 프로그램(고객관리.html) 백업 불러오기 ================= */
+/* 고객관리의 백업 파일(.json '기록만 백업' 또는 .crmbackup '전체 백업')을 읽어
+   ① 고객 명단(이름·생년월일·성별·가입상품·월보험료·가입일·최근 접촉일)을 '데이터 넣기'로 가져오고
+   ② 보장분석(현재 가입액·표준금액·판정)을 '재무설계 ① 보장분석 해석'에 자동으로 채운다.
+   가져온 내용은 이 기기에만 저장되며 서버로 보내지 않는다. 연락처·주소·가족·동의 기록은 가져오지 않는다. */
+const CRM_MAP={cancer:"일반암 진단비",brain:"뇌혈관 진단비",heart:"허혈성심장질환 진단비",hosp:"질병입원비",surg:"질병수술비",death:"질병사망"};
+const CRM_KW=[["일반암 진단비","암"],["뇌혈관 진단비","건강"],["허혈성심장질환 진단비","건강"],["질병입원의료비","실손"],["교통사고처리지원금","운전자"],["질병사망","사망보장"]];
+let CRM_PREVIEW=null;
+const crmDate=v=>{const d=pd(String(v||"").replace(/\./g,"-"));return d?fmt(d):"";};
+async function crmRead(file){
+  const head=await file.slice(0,21).text();
+  let data;
+  if(head.startsWith("CRMFULL1")){ // 전체 백업: 머리글(JSON)만 읽고 사진·PDF 본체는 읽지 않음
+    const len=parseInt(head.slice(8,20),10); if(!(len>0))throw new Error("전체 백업 파일이 손상되었습니다");
+    data=JSON.parse(await file.slice(21,21+len).text());
+  }else data=JSON.parse((await file.text()).replace(/^﻿/,""));
+  if(!data||data.app!=="insurance-crm"||!Array.isArray(data.customers))throw new Error("고객관리 프로그램의 백업 파일이 아닙니다");
+  return data;
+}
+function crmBuild(data){
+  const latest={}, lastC={};
+  (data.analyses||[]).forEach(a=>{const k=a.customer_id; if(!latest[k]||String(a.analyzed_on)>String(latest[k].analyzed_on))latest[k]=a;});
+  (data.contacts||[]).forEach(x=>{const d=crmDate(x.contacted_on);if(d&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
+  (data.consults||[]).forEach(x=>{const d=crmDate(x.date);if(d&&d<=fmt(today())&&(!lastC[x.customer_id]||d>lastC[x.customer_id]))lastC[x.customer_id]=d;});
+  const rows=[], cov={};
+  (data.customers||[]).forEach(c=>{
+    const name=String(c.name||"").trim(); if(!name)return;
+    const a=latest[c.id], items=(a&&Array.isArray(a.items))?a.items:[], contracts=(a&&Array.isArray(a.contracts))?a.contracts:[];
+    const cur=n=>{const it=items.find(i=>i.name===n);return it?(+it.current||0):0;};
+    const kw=[...new Set(CRM_KW.filter(([n])=>cur(n)>0).map(([,k])=>k))];
+    const prods=[...new Set(contracts.map(x=>String(x.product||"").trim()).filter(Boolean))];
+    const starts=contracts.map(x=>crmDate(x.start)).filter(Boolean).sort();
+    const prem=a?(+a.monthly_total||contracts.filter(x=>!x.total_count||x.paid_count<x.total_count).reduce((s,x)=>s+(+x.monthly_premium||0),0)):0;
+    rows.push({name,birth:crmDate(c.birthday),gender:(c.profile&&c.profile.gender)||(a&&a.gender)||"",
+      products:[...kw,...prods].join(",").slice(0,80),premium:prem?String(prem):"",status:"정상",start:starts[0]||"",last:lastC[c.id]||"",note:""});
+    if(a&&items.length)cov[name]={on:a.analyzed_on||"",age:+a.age||null,gender:a.gender||"",items:items.map(i=>({area:i.area,name:i.name,cur:+i.current||0,rec:+i.recommended||0,v:i.verdict||""}))};
+  });
+  return {rows,cov,customers:(data.customers||[]).length,analyses:(data.analyses||[]).length};
+}
+async function crmPick(f){
+  const out=$("#crm-res"); if(!f)return;
+  try{const d=await crmRead(f); CRM_PREVIEW=crmBuild(d);
+    out.innerHTML=`<div class="msg">읽은 내용: 고객 ${CRM_PREVIEW.rows.length}명 · 보장분석 ${Object.keys(CRM_PREVIEW.cov).length}명분
+     <br>가져오는 항목: 이름, 생년월일, 성별, 가입상품(보장 키워드 포함), 월보험료, 가입일, 최근 접촉일 + 보장분석 금액
+     <br>가져오지 않는 항목: 연락처, 주소, 가족, 동의 기록, 사진·녹음·PDF</div>
+     <div class="row" style="margin-top:8px"><label><input type="radio" name="crm-mode" value="merge" checked> 기존 명단에 합치기 (같은 이름은 새 정보로 갱신)</label>
+     <label><input type="radio" name="crm-mode" value="replace"> 기존 명단을 모두 바꾸기</label><button class="b pri" onclick="crmApply()">가져오기 확정</button></div>`;}
+  catch(e){CRM_PREVIEW=null;out.innerHTML=`<div class="msg" style="color:#c62828">${esc(e.message||"파일을 읽지 못했습니다")}</div>`;}
+}
+function crmApply(){
+  if(!CRM_PREVIEW)return; const mode=(document.querySelector("input[name=crm-mode]:checked")||{}).value||"merge";
+  const rows=CRM_PREVIEW.rows; let add=0, upd=0;
+  if(mode==="replace"){if(S.customers.length&&!confirm(`지금 명단 ${S.customers.length}명을 고객관리 명단 ${rows.length}명으로 모두 바꿀까요? (활동기록은 유지)`))return; S.customers=rows.map(r=>Object.assign({},r)); add=rows.length;}
+  else rows.forEach(r=>{const i=S.customers.findIndex(c=>c.name===r.name); if(i>=0){const o=S.customers[i];S.customers[i]=Object.assign({},o,Object.fromEntries(Object.entries(r).filter(([k,v])=>v!==""&&!(k==="status"&&o.status)&&!(k==="note"))));upd++;}else{S.customers.push(Object.assign({},r));add++;}});
+  S.crmCov=Object.assign(mode==="replace"?{}:(S.crmCov||{}),CRM_PREVIEW.cov); S.crmAt=fmt(today()); save();
+  toast(`고객관리에서 ${add}명 추가, ${upd}명 갱신했습니다`); CRM_PREVIEW=null;
+  if(typeof syncSoon==="function")syncSoon(); go("today");
+}
+function crmCard(){
+  const n=Object.keys(S.crmCov||{}).length;
+  return `<div class="card" style="border-left:5px solid #2f5597"><b>고객관리 프로그램에서 불러오기</b>
+   <p class="hint" style="margin:6px 0">고객관리(고객관리.html) → <b>백업</b> 메뉴에서 만든 <b>백업 파일</b>(.json 또는 .crmbackup)을 고르세요. 고객 명단은 A~E 타입으로 자동 분류되고, 증권 PDF로 뽑은 보장분석은 '재무설계 ①'에서 고객을 고르면 자동으로 채워집니다.
+   ${n?`<br>현재 불러온 보장분석: ${n}명분 (마지막 불러오기 ${esc(S.crmAt||"-")})`:""}</p>
+   <input type="file" accept=".json,.crmbackup,application/json" onchange="crmPick(this.files[0])"><div id="crm-res" style="margin-top:8px"></div>
+   <p class="small" style="margin:6px 0 0">※ 납입 상태(미납·연체)는 고객관리 백업에 없어 '정상'으로 들어옵니다. 긴급(A) 분류가 필요하면 전산 데이터로 납입 상태를 함께 넣으세요. 가져온 내용은 이 기기에만 저장되고 서버로 보내지 않습니다.</p></div>`;
+}
+(function(){
+  const _vData=vData;
+  VIEWS.data=function(){ _vData(); const box=document.createElement("div"); box.innerHTML=crmCard(); const h=$("#main h2"); h?h.insertAdjacentElement("afterend",box.firstElementChild):$("#main").prepend(box.firstElementChild); };
+})();
+
+/* ---- 재무설계 ①: 고객관리 보장분석으로 자동 채우기 ---- */
+let CRM_EXTRA=null;
+if(typeof covForm==="function"){
+  const _covForm=covForm;
+  covForm=function(){
+    _covForm(); CRM_EXTRA=null;
+    const names=Object.keys(S.crmCov||{}).sort((a,b)=>a.localeCompare(b,"ko"));
+    const card=$("#fin-body .card"); if(!card)return;
+    const div=document.createElement("div");
+    div.innerHTML=`<div class="row" style="margin-bottom:10px;padding:8px 10px;background:#eef3fb;border-radius:8px"><b>고객관리에서 가져오기</b>
+      ${names.length?`<select id="crm-cust" onchange="crmFill(this.value)"><option value="">고객 선택 (${names.length}명)</option>${names.map(n=>`<option>${esc(n)}</option>`).join("")}</select><span class="small">현재 가입액과 표준(권장)금액이 자동으로 채워집니다</span>`
+      :`<span class="small">불러온 보장분석이 없습니다. '데이터 넣기'에서 고객관리 백업 파일을 먼저 불러오세요.</span>`}</div>`;
+    card.prepend(div.firstElementChild);
+  };
+}
+function crmFill(name){
+  const c=(S.crmCov||{})[name]; if(!c)return;
+  const get=n=>c.items.find(i=>i.name===n);
+  $("#cv-name").value=name; if(c.age)$("#cv-age").value=c.age;
+  Object.entries(CRM_MAP).forEach(([k,n])=>{const it=get(n); $("#cv-c-"+k).value=it?it.cur:""; $("#cv-n-"+k).value=it?it.rec:"";});
+  $("#cv-c-pension").value=""; $("#cv-n-pension").value="";
+  const sil=get("질병입원의료비"); $("#cv-sil").value=sil&&sil.cur>0?"가입(세대 모름)":"none";
+  const used=new Set(Object.values(CRM_MAP).concat(["질병입원의료비"]));
+  CRM_EXTRA=c.items.filter(i=>!used.has(i.name)&&(i.v==="부족"||i.v==="미가입")).map(i=>`${i.area} · ${i.name}: ${i.v}${i.rec?` (가입 ${i.cur.toLocaleString()} / 표준 ${i.rec.toLocaleString()}만원)`:""}`);
+  toast(`${name}님 보장분석(${c.on||"날짜 미상"})을 채웠습니다. 생활비·가족은 직접 확인해 넣으세요`);
+}
+if(typeof genCov==="function"){
+  const _genCov=genCov;
+  genCov=function(){
+    _genCov();
+    if(CRM_EXTRA&&CRM_EXTRA.length&&OUT7.cov&&$("#cv-out")){
+      const i=OUT7.cov.findIndex(b=>b.h&&b.h.startsWith("고객에게"));
+      OUT7.cov.splice(i>0?i:OUT7.cov.length,0,{h:"그 밖에 보장분석에서 부족·미가입으로 나온 항목 (고객관리 기준)",ul:CRM_EXTRA.slice(0,10)});
+      $("#cv-out").innerHTML=outBar("cov",`${val("cv-name")||"고객"}_보장분석_브리핑`)+`<div class="card" style="background:#fff">${bHtml(OUT7.cov)}</div>`;
+    }
+  };
+}
+/*ADDONCRM_END*/
 boot();
 </script>
 </body>
