@@ -76,7 +76,7 @@ label.f{display:block;margin:10px 0 4px;font-weight:700;font-size:12.5px}
   <span id="syncst" class="sub"></span>
   <span id="who" style="font-size:13px"></span>
   <button class="b" id="pwBtn" style="display:none;padding:3px 10px" onclick="openPw()">비밀번호 변경</button>
-  <button class="b" id="logoutBtn" style="display:none;padding:3px 10px" onclick="logout()">로그아웃</button>
+  <button class="b" id="logoutBtn" style="display:none;padding:3px 10px" onclick="logout()">🔒 로그아웃</button>
 </header>
 <div id="login" style="display:none;position:fixed;inset:0;z-index:60;background:#f4f6fa;align-items:center;justify-content:center">
   <form id="loginForm" class="card" style="width:min(360px,92vw);padding:28px 26px;margin:0" autocomplete="on">
@@ -845,7 +845,7 @@ async function changePw(){
     else{const j=await r.json().catch(()=>({}));toast(/same|different/i.test(j.msg||j.message||"")?"이전과 다른 비밀번호를 입력하세요":"변경하지 못했습니다. 다시 로그인한 뒤 시도하세요");}
   }catch(e){toast("서버에 연결할 수 없습니다");}
 }
-function logout(){sessSave(null);try{localStorage.removeItem("fcapp.me");}catch(e){}location.reload();}
+function logout(){if(!confirm("로그아웃할까요?\n다시 들어올 때 사번과 비밀번호를 입력해야 합니다.\n(고객 정보는 이 기기에 그대로 남습니다)"))return;sessSave(null);try{localStorage.removeItem("fcapp.me");}catch(e){}location.reload();}
 function migrateLogs(){
   S.logs.forEach(l=>{ if(l.synced===undefined){
     if(typeof l.id!=="string"||l.id.length<30)l.id=newId();
