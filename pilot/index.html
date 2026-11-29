@@ -1583,12 +1583,12 @@ async function pdfPick(files){
   const byName={}, log=[];
   for(const f of files){
     try{
-      const rep=await Extract.extractReport(window.pdfjsLib,new Uint8Array(await f.arrayBuffer()),window.PDF_OPTIONS);
+      const rep=await readReport(f);
       if(!Array.isArray(rep.items)||!rep.items.length)throw new Error("보장 항목을 찾지 못했습니다");
-      const name=String(rep.customer_name||"").trim()||f.name.replace(/\.pdf$/i,"");
+      const name=String(rep.customer_name||"").trim()||f.name.replace(/\.(pdf|html?)$/i,"");
       if(!byName[name]||String(rep.analyzed_on)>String(byName[name].analyzed_on))byName[name]=rep;
       log.push(`✓ ${esc(name)} · 분석일 ${esc(rep.analyzed_on||"-")}`);
-    }catch(e){const bad=(window.Extract&&e instanceof Extract.UnsupportedFormat);log.push(`<span style="color:#c62828">✗ ${esc(f.name)} — ${bad?"간편보장분석 형식이 아님":esc((e&&e.message)||"읽기 실패")}</span>`);}
+    }catch(e){log.push(`<span style="color:#c62828">✗ ${readErr(e,f.name)}</span>`);}
   }
   const names=Object.keys(byName);
   if(!names.length){CRM_PREVIEW=null;out.innerHTML=`<div class="msg">${log.join("<br>")}<br>읽은 고객이 없습니다.</div>`;return;}
@@ -1689,8 +1689,8 @@ function crmCard(){
    <p class="hint" style="margin:6px 0">고객관리(고객관리.html) → <b>백업</b> 메뉴에서 만든 <b>백업 파일</b>(.json 또는 .crmbackup)을 고르세요. 고객 명단은 A~E 타입으로 자동 분류되고, 증권 PDF로 뽑은 보장분석은 '재무설계 ①'에서 고객을 고르면 자동으로 채워집니다.
    ${n?`<br>현재 불러온 보장분석: ${n}명분 (마지막 불러오기 ${esc(S.crmAt||"-")})`:""}</p>
    <div class="row" style="gap:8px;flex-wrap:wrap"><label style="cursor:pointer;display:inline-block;border:1px solid var(--line);background:#fff;border-radius:7px;padding:9px 13px">📁 고객관리 백업 파일 선택<input type="file" accept=".json,.crmbackup,application/json" style="display:none" onchange="crmPick(this.files[0]);this.value=''"></label>
-    <label style="cursor:pointer;display:inline-block;border:1px solid var(--brand2);background:var(--brand2);color:#fff;font-weight:700;border-radius:7px;padding:9px 13px">📄 보장분석 PDF 올리기 (여러 개 가능)<input type="file" accept="application/pdf,.pdf" multiple style="display:none" onchange="pdfPick(this.files);this.value=''"></label></div>
-   <p class="small" style="margin:6px 0 0">회사 '간편보장분석' PDF를 여러 개 한꺼번에 고르면 고객 명단과 보장분석이 함께 들어갑니다. PDF는 이 기기 안에서만 읽습니다.</p>
+    <label style="cursor:pointer;display:inline-block;border:1px solid var(--brand2);background:var(--brand2);color:#fff;font-weight:700;border-radius:7px;padding:9px 13px">📄 보장분석 PDF 올리기 (여러 개 가능)<input type="file" accept="application/pdf,.pdf,.html,.htm,text/html" multiple style="display:none" onchange="pdfPick(this.files);this.value=''"></label></div>
+   <p class="small" style="margin:6px 0 0">회사 '간편보장분석' PDF 또는 고객관리에서 내보낸 PDF·HTML을 여러 개 한꺼번에 고르면 고객 명단과 보장분석이 함께 들어갑니다. PDF는 이 기기 안에서만 읽습니다.</p>
    <div id="crm-res" style="margin-top:8px"></div>
    <p class="small" style="margin:6px 0 0">※ 납입 상태(미납·연체)는 고객관리 백업에 없어 '정상'으로 들어옵니다. 긴급(A) 분류가 필요하면 전산 데이터로 납입 상태를 함께 넣으세요. 가져온 내용은 이 기기에만 저장되고 서버로 보내지 않습니다.</p></div>`;
 }
@@ -1710,7 +1710,7 @@ if(typeof covForm==="function"){
     const div=document.createElement("div");
     div.innerHTML=`<div style="margin-bottom:10px;padding:10px 12px;background:#eef3fb;border-radius:8px">
       <div class="row"><b>① 보장분석 PDF 올리기</b>
-        <label class="b pri" style="cursor:pointer">📄 PDF 파일 선택<input type="file" accept="application/pdf,.pdf" style="display:none" onchange="covPdf(this.files[0]);this.value=''"></label>
+        <label class="b pri" style="cursor:pointer">📄 PDF 파일 선택<input type="file" accept="application/pdf,.pdf,.html,.htm,text/html" style="display:none" onchange="covPdf(this.files[0]);this.value=''"></label>
         <span id="crm-pdf-st" class="small">회사 '간편보장분석' PDF를 고르면 금액이 자동으로 채워집니다. 파일은 이 기기 안에서만 읽고 어디로도 보내지 않습니다.</span></div>
       <div class="row" style="margin-top:8px"><b>② 고객관리에서 가져오기</b>
       ${names.length?`<select id="crm-cust" onchange="crmFill(this.value)"><option value="">고객 선택 (${names.length}명)</option>${names.map(n=>`<option>${esc(n)}</option>`).join("")}</select><span class="small">고객관리 백업이나 전에 올린 PDF의 분석을 다시 불러옵니다</span>`
@@ -1726,19 +1726,38 @@ function loadPdfKit(){
   PDFKIT=new Promise((res,rej)=>{const sc=document.createElement("script");sc.src="pdfkit.js?v=1";sc.onload=()=>res();sc.onerror=()=>{PDFKIT=null;rej(new Error("PDF 읽기 도구를 불러오지 못했습니다. 인터넷 연결을 확인하세요"));};document.head.appendChild(sc);});
   return PDFKIT;
 }
+/* 보장분석 파일 하나 읽기: ① 고객관리에서 내보낸 PDF·HTML(안에 넣어 둔 분석 자료) ② 회사 '간편보장분석' PDF */
+const FCTAG="FCREPORT1:";
+function fcDecode(s){const b=atob(String(s).slice(FCTAG.length)),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return JSON.parse(new TextDecoder().decode(u));}
+async function readReport(file){
+  const isHtml=/\.html?$/i.test(file.name)||/html/.test(file.type||"");
+  if(isHtml){const t=await file.text(), m=t.match(/<meta name="fc-report" content="([^"]+)"/);
+    if(!m)throw new Error("고객관리에서 [HTML로 내보내기]로 만든 파일이 아닙니다"); return fcDecode(m[1]);}
+  await loadPdfKit();
+  const u8=new Uint8Array(await file.arrayBuffer());
+  let info={};
+  try{const doc=await window.pdfjsLib.getDocument(Object.assign({data:u8.slice()},window.PDF_OPTIONS)).promise; info=((await doc.getMetadata())||{}).info||{}; doc.destroy();}catch(e){}
+  if(String(info.Keywords||"").startsWith(FCTAG))return fcDecode(info.Keywords);
+  if(/jsPDF/i.test(String(info.Producer||"")))throw new Error("OLDEXPORT");
+  return Extract.extractReport(window.pdfjsLib,u8.slice(),window.PDF_OPTIONS);
+}
+function readErr(e,fname){
+  const m=(e&&e.message)||"", pre=fname?esc(fname)+" — ":"";
+  if(m==="OLDEXPORT")return `${pre}예전에 고객관리에서 내보낸 <b>그림 PDF</b>라 숫자를 읽을 수 없습니다. 고객관리에서 <b>다시 [PDF로 내보내기]</b> 하거나(새로 만든 PDF는 읽힘), 회사 간편보장분석 원본 PDF를 올려 주세요.`;
+  if(window.Extract&&e instanceof Extract.UnsupportedFormat)return `${pre}회사 '간편보장분석' PDF도, 고객관리에서 내보낸 파일도 아닙니다.`;
+  return `${pre}${esc(m||"읽기 실패")}`;
+}
 async function covPdf(file){
   if(!file)return; const st=$("#crm-pdf-st"); st.textContent="PDF 읽는 중… (처음 한 번은 몇 초 걸립니다)";
   try{
-    await loadPdfKit();
-    const rep=await Extract.extractReport(window.pdfjsLib,new Uint8Array(await file.arrayBuffer()),window.PDF_OPTIONS);
+    const rep=await readReport(file);
     const name=String(rep.customer_name||"PDF 고객").trim(), items=Array.isArray(rep.items)?rep.items:[];
     if(!items.length)throw new Error("보장 항목을 찾지 못했습니다");
     S.crmCov=S.crmCov||{}; S.crmCov[name]={on:rep.analyzed_on||"",age:+rep.age||null,gender:rep.gender||"",src:"pdf",items:items.map(i=>({area:i.area,name:i.name,cur:+i.current||0,rec:+i.recommended||0,v:i.verdict||""}))}; save();
     crmFill(name);
     const s2=$("#crm-pdf-st"); if(s2)s2.innerHTML=`<b style="color:#2e7d32">✓ 읽기 완료</b> · ${esc(name)} · 분석일 ${esc(rep.analyzed_on||"-")} · 보장 항목 ${items.length}개 → 아래 칸에 채웠습니다. <b>월 생활비</b>와 가족만 확인해 넣고 [해석·브리핑 만들기]를 누르세요.`;
   }catch(e){
-    const bad=(window.Extract&&e instanceof Extract.UnsupportedFormat)||/읽을 수 없|찾지 못/.test(e&&e.message||"");
-    st.innerHTML=`<span style="color:#c62828">${bad?"이 PDF는 회사 '간편보장분석' 형식이 아니어서 읽지 못했습니다. 금액을 직접 입력해 주세요.":esc("PDF를 읽지 못했습니다: "+((e&&e.message)||e))}</span>`;
+    st.innerHTML=`<span style="color:#c62828">${readErr(e)}</span>`;
   }
 }
 function crmFill(name){
