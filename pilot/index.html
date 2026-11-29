@@ -1611,14 +1611,81 @@ function crmApply(){
   if(!CRM_PREVIEW)return; const mode=(document.querySelector("input[name=crm-mode]:checked")||{}).value||"merge";
   const rows=CRM_PREVIEW.rows; let add=0, upd=0;
   if(mode==="replace"){if(S.customers.length&&!confirm(`지금 명단 ${S.customers.length}명을 고객관리 명단 ${rows.length}명으로 모두 바꿀까요? (활동기록은 유지)`))return; S.customers=rows.map(r=>Object.assign({},r)); add=rows.length;}
-  else rows.forEach(r=>{const i=S.customers.findIndex(c=>c.name===r.name); if(i>=0){const o=S.customers[i];S.customers[i]=Object.assign({},o,Object.fromEntries(Object.entries(r).filter(([k,v])=>v!==""&&!(k==="status"&&o.status)&&!(k==="note"))));upd++;}else{S.customers.push(Object.assign({},r));add++;}});
+  else ({add,upd}=crmMerge(rows));
   S.crmCov=Object.assign(mode==="replace"?{}:(S.crmCov||{}),CRM_PREVIEW.cov); S.crmAt=fmt(today()); save();
   toast(`고객관리에서 ${add}명 추가, ${upd}명 갱신했습니다`); CRM_PREVIEW=null;
   if(typeof syncSoon==="function")syncSoon(); go("today");
 }
+/* 같은 이름은 새 정보로 갱신(납입 상태·메모는 기존 유지), 없는 이름은 추가. upd = 실제로 바뀐 사람 수 */
+function crmMerge(rows){
+  let add=0, upd=0;
+  rows.forEach(r=>{const i=S.customers.findIndex(c=>c.name===r.name);
+    if(i>=0){const o=S.customers[i], n=Object.assign({},o,Object.fromEntries(Object.entries(r).filter(([k,v])=>v!==""&&!(k==="status"&&o.status)&&!(k==="note"))));
+      if(JSON.stringify(n)!==JSON.stringify(o)){S.customers[i]=n;upd++;}}
+    else{S.customers.push(Object.assign({},r));add++;}});
+  return {add,upd};
+}
+
+/* ---- 고객관리 자동 연동 ----
+ * 고객관리(/crm/)와 FC 활동관리(/, /pilot/)는 같은 인터넷 주소(github.io)라서 같은 브라우저 저장소를 함께 쓸 수 있다.
+ * 그래서 같은 휴대폰·PC의 같은 브라우저에서 쓰면, 파일을 주고받지 않아도 고객관리 내용을 바로 읽어 명단에 합친다.
+ * 읽기만 하고 고객관리 자료는 고치지 않는다. 서버로는 아무것도 보내지 않는다. */
+const CRM_DB="insurance-crm";
+async function crmAutoRead(){
+  if(!window.indexedDB)return null;
+  try{if(indexedDB.databases){const l=await indexedDB.databases(); if(!l.some(d=>d.name===CRM_DB))return null;}}catch(e){}
+  const db=await new Promise((res,rej)=>{const r=indexedDB.open(CRM_DB);
+    r.onupgradeneeded=()=>{try{r.transaction.abort();}catch(e){}}; // 고객관리를 안 쓰는 기기: 빈 저장소를 만들지 않고 그만둔다
+    r.onsuccess=()=>res(r.result); r.onerror=()=>res(null); r.onblocked=()=>res(null);});
+  if(!db)return null;
+  try{
+    const names=["customers","analyses","contacts"]; if(!names.every(n=>db.objectStoreNames.contains(n)))return null;
+    const tx=db.transaction(names,"readonly");
+    const all=n=>new Promise((res,rej)=>{const q=tx.objectStore(n).getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error);});
+    const [customers,analyses,contacts]=await Promise.all(names.map(all));
+    return {customers,analyses,contacts};
+  }finally{db.close();}
+}
+function crmHash(d){
+  const s=JSON.stringify([d.customers.map(c=>[c.id,c.name,c.birthday,c.profile&&c.profile.gender]),d.analyses.map(a=>[a.id,a.customer_id,a.analyzed_on,a.monthly_total]),d.contacts.map(c=>[c.id,c.customer_id,c.date])]);
+  let h=0; for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0; return s.length+":"+h;
+}
+let CRM_SYNC_BUSY=false;
+async function crmAutoSync(manual){
+  if(CRM_SYNC_BUSY)return; if(typeof S==="undefined"||!S||!Array.isArray(S.customers))return;
+  if(typeof SERVER!=="undefined"&&SERVER&&(typeof ME==="undefined"||!ME))return; // 서버판: 로그인 전엔 하지 않음
+  if(S.crmAuto===false&&!manual)return;
+  CRM_SYNC_BUSY=true;
+  try{
+    let d=null; try{d=await crmAutoRead();}catch(e){d=null;}
+    if(!d||!d.customers.length){if(manual)toast("이 브라우저에서 고객관리 자료를 찾지 못했습니다. 고객관리를 같은 브라우저에서 열어 고객을 넣어 주세요.");return;}
+    const sig=crmHash(d); if(!manual&&sig===S.crmSig)return;
+    const p=crmBuild(d), r=crmMerge(p.rows);
+    S.crmCov=Object.assign(S.crmCov||{},p.cov); S.crmSig=sig; S.crmAt=fmt(today()); S.crmAutoAt=new Date().toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); S.crmAutoN=p.rows.length; save();
+    if(r.add||r.upd||manual)toast(`🔗 고객관리 자동 연동: ${r.add}명 추가, ${r.upd}명 갱신`);
+    if(r.add||r.upd){if(typeof syncSoon==="function")syncSoon(); if(typeof page!=="undefined"&&["today","list","data"].includes(page))render();}
+    else if(manual&&typeof page!=="undefined"&&page==="data")render();
+  }finally{CRM_SYNC_BUSY=false;}
+}
+function crmAutoToggle(){S.crmAuto=(S.crmAuto===false); save(); if(S.crmAuto!==false)crmAutoSync(true); else render();}
+function crmAutoHtml(){
+  const on=S.crmAuto!==false;
+  return `<div style="margin:4px 0 10px;padding:9px 11px;border-radius:8px;background:${on?"#e8f5e9":"#f5f5f5"};border:1px solid ${on?"#a5d6a7":"#ddd"}">
+   <b>🔗 고객관리 자동 연동: ${on?"켜짐":"꺼짐"}</b>
+   ${on&&S.crmAutoAt?`<span class="small"> · 마지막 반영 ${esc(S.crmAutoAt)} · 고객관리 고객 ${S.crmAutoN||0}명</span>`:""}
+   <div class="small" style="margin:4px 0 6px">고객관리와 이 프로그램을 <b>같은 휴대폰·PC의 같은 브라우저</b>에서 인터넷 주소로 쓰면, 파일 없이 이 화면을 열 때마다 고객관리 명단·보장분석이 자동으로 합쳐집니다. (서버로 보내지 않음 · 고객관리에서 지운 고객은 여기서 자동으로 지우지 않음)</div>
+   <button class="b pri" onclick="crmAutoSync(true)">지금 동기화</button> <button class="b" onclick="crmAutoToggle()">${on?"자동 연동 끄기":"자동 연동 켜기"}</button></div>`;
+}
+(function(){
+  const kick=()=>{setTimeout(()=>crmAutoSync(false),400);};
+  window.addEventListener("load",kick); setTimeout(kick,1500);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)kick();});
+  window.addEventListener("focus",kick);
+  if(typeof enter==="function"){const _enter=enter; enter=async function(){const r=await _enter.apply(this,arguments); kick(); return r;};}
+})();
 function crmCard(){
   const n=Object.keys(S.crmCov||{}).length;
-  return `<div class="card" style="border-left:5px solid #2f5597"><b>고객관리 프로그램에서 불러오기</b>
+  return `<div class="card" style="border-left:5px solid #2f5597"><b>고객관리 프로그램에서 불러오기</b>${crmAutoHtml()}
    <p class="hint" style="margin:6px 0">고객관리(고객관리.html) → <b>백업</b> 메뉴에서 만든 <b>백업 파일</b>(.json 또는 .crmbackup)을 고르세요. 고객 명단은 A~E 타입으로 자동 분류되고, 증권 PDF로 뽑은 보장분석은 '재무설계 ①'에서 고객을 고르면 자동으로 채워집니다.
    ${n?`<br>현재 불러온 보장분석: ${n}명분 (마지막 불러오기 ${esc(S.crmAt||"-")})`:""}</p>
    <div class="row" style="gap:8px;flex-wrap:wrap"><label style="cursor:pointer;display:inline-block;border:1px solid var(--line);background:#fff;border-radius:7px;padding:9px 13px">📁 고객관리 백업 파일 선택<input type="file" accept=".json,.crmbackup,application/json" style="display:none" onchange="crmPick(this.files[0]);this.value=''"></label>
