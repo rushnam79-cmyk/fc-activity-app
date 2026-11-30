@@ -1638,9 +1638,14 @@ function crmMerge(rows){
  * 고객관리(/crm/)와 FC 활동관리(/, /pilot/)는 같은 인터넷 주소(github.io)라서 같은 브라우저 저장소를 함께 쓸 수 있다.
  * 그래서 같은 휴대폰·PC의 같은 브라우저에서 쓰면, 파일을 주고받지 않아도 고객관리 내용을 바로 읽어 명단에 합친다.
  * 읽기만 하고 고객관리 자료는 고치지 않는다. 서버로는 아무것도 보내지 않는다. */
-const CRM_DB="insurance-crm";
+// 고객관리는 사번으로 로그인하면 사번마다 저장소(insurance-crm.사번)를 따로 쓴다. 서버판은 내 사번 저장소만 읽는다.
+function crmDbName(){
+  if(typeof sbFetch==="function"){ try{ return (typeof ME!=="undefined"&&ME&&ME.emp_no)?"insurance-crm."+ME.emp_no:null; }catch(e){ return null; } }
+  return "insurance-crm"; // 단독판·테스트판(로그인 없음)
+}
 async function crmAutoRead(){
   if(!window.indexedDB)return null;
+  const CRM_DB=crmDbName(); if(!CRM_DB)return null;
   try{if(indexedDB.databases){const l=await indexedDB.databases(); if(!l.some(d=>d.name===CRM_DB))return null;}}catch(e){}
   const db=await new Promise((res,rej)=>{const r=indexedDB.open(CRM_DB);
     r.onupgradeneeded=()=>{try{r.transaction.abort();}catch(e){}}; // 고객관리를 안 쓰는 기기: 빈 저장소를 만들지 않고 그만둔다
