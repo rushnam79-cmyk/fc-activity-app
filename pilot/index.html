@@ -831,7 +831,7 @@ async function loadMe(){
   ME=me; try{localStorage.setItem("fcapp.me",JSON.stringify(me));}catch(e){} return true;
 }
 // 초기 비밀번호(admin, admin1~admin100)로 들어오면 새 비밀번호로 바꾸기 전에는 쓸 수 없게
-const INIT_PW=/^admin\d{0,3}$/i;
+const INIT_PW=/^admin\d*$/i;
 let PW_FORCE=false;
 function openPw(force){
   PW_FORCE=!!force;
@@ -989,7 +989,17 @@ function staffRow(p){
   const me=p.id===ME.id;
   return `<tr><td>${esc(p.emp_no)}</td><td><input id="ps-n-${p.id}" value="${esc(p.name)}" style="width:110px"></td><td><input id="ps-t-${p.id}" value="${esc(p.team)}" style="width:90px"></td>
    <td><select id="ps-r-${p.id}" ${me?"disabled":""}>${[["fc","FC"],["manager","팀장"],["admin","단장"]].map(([v,n])=>`<option value="${v}" ${p.role===v?"selected":""}>${n}</option>`).join("")}</select></td>
-   <td><input type="checkbox" id="ps-a-${p.id}" ${p.active?"checked":""} ${me?"disabled":""}></td><td><button class="b" onclick="saveStaff('${p.id}')">저장</button></td></tr>`;
+   <td><input type="checkbox" id="ps-a-${p.id}" ${p.active?"checked":""} ${me?"disabled":""}></td><td style="white-space:nowrap"><button class="b" onclick="saveStaff('${p.id}')">저장</button>${me||ME.role!=="admin"?"":` <button class="b" onclick="resetStaffPw('${esc(p.emp_no)}','${esc(p.name||"")}')" title="비밀번호를 admin+사번으로 되돌리고, 로그인된 기기를 모두 로그아웃">🔑 비밀번호 초기화</button>`}</td></tr>`;
+}
+// 단장 전용: 그 사번의 비밀번호를 초기 비밀번호(admin+사번)로 되돌림 — 서버 함수 admin_reset_pw (schema_09)
+async function resetStaffPw(emp,name){
+  const init=emp==="admin"?"admin":"admin"+emp;
+  if(!confirm(`사번 ${emp}${name?" ("+name+")":""}의 비밀번호를 초기 비밀번호 '${init}'(으)로 되돌릴까요?\n\n· 지금 그 계정으로 로그인된 휴대폰·PC는 모두 로그아웃됩니다.\n· 다음에 '${init}'(으)로 들어오면 새 비밀번호를 정해야 씁니다.\n· 그 직원의 활동 기록은 그대로 남습니다.`))return;
+  try{const r=await sbFetch("/rest/v1/rpc/admin_reset_pw",{method:"POST",body:JSON.stringify({p_emp:emp})});
+    if(r.ok){const pw=await r.json();toast(`사번 ${emp} 비밀번호를 '${pw}'(으)로 초기화했습니다`);}
+    else if(r.status===404)toast("서버 설정(schema_09)이 아직 안 되어 있습니다");
+    else{const j=await r.json().catch(()=>({}));toast(/단장만|본인|없는 사번/.test(j.message||"")?j.message:"초기화하지 못했습니다 (권한 또는 연결 확인)");}
+  }catch(e){toast("서버에 연결할 수 없습니다");}
 }
 async function admStaff(){
   const r=await sbFetch("/rest/v1/profiles?select=*&limit=1000"); if(!r.ok)return; const all=await r.json();
