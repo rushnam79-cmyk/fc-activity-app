@@ -71,7 +71,7 @@ label.f{display:block;margin:10px 0 4px;font-weight:700;font-size:12.5px}
 <body>
 <header>
   <h1 id="appname">이관·수금 고객 · FC 활동관리</h1>
-  <span class="sub" id="subtxt">고객 이름·생년월일은 이 기기에만 저장되고, 활동 기록(가명 번호)만 서버에 전송됩니다</span>
+  <span class="sub" id="subtxt">고객 정보는 이 기기에 저장 · 서버에는 활동 숫자(가명 번호)만 · 지점 보관 백업은 단장만 열 수 있게 잠가서 보관</span>
   <span style="flex:1"></span>
   <span id="syncst" class="sub"></span>
   <span id="who" style="font-size:13px"></span>
@@ -1705,7 +1705,7 @@ function crmAutoHtml(){
   return `<div style="margin:4px 0 10px;padding:9px 11px;border-radius:8px;background:${on?"#e8f5e9":"#f5f5f5"};border:1px solid ${on?"#a5d6a7":"#ddd"}">
    <b>🔗 고객관리 자동 연동: ${on?"켜짐":"꺼짐"}</b>
    ${on&&S.crmAutoAt?`<span class="small"> · 마지막 반영 ${esc(S.crmAutoAt)} · 고객관리 고객 ${S.crmAutoN||0}명</span>`:""}
-   <div class="small" style="margin:4px 0 6px">고객관리와 이 프로그램을 <b>같은 휴대폰·PC의 같은 브라우저</b>에서 인터넷 주소로 쓰면, 파일 없이 이 화면을 열 때마다 고객관리 명단·보장분석이 자동으로 합쳐집니다. (서버로 보내지 않음 · 고객관리에서 지운 고객은 여기서 자동으로 지우지 않음)</div>
+   <div class="small" style="margin:4px 0 6px">고객관리와 이 프로그램을 <b>같은 휴대폰·PC의 같은 브라우저</b>에서 인터넷 주소로 쓰면, 파일 없이 이 화면을 열 때마다 고객관리 명단·보장분석이 자동으로 합쳐집니다. (연동은 기기 안에서만 이루어짐 · 고객관리에서 지운 고객은 여기서 자동으로 지우지 않음)</div>
    <button class="b pri" onclick="crmAutoSync(true)">지금 동기화</button> <button class="b" onclick="crmAutoToggle()">${on?"자동 연동 끄기":"자동 연동 켜기"}</button></div>`;
 }
 (function(){
@@ -1724,7 +1724,7 @@ function crmCard(){
     <label style="cursor:pointer;display:inline-block;border:1px solid var(--brand2);background:var(--brand2);color:#fff;font-weight:700;border-radius:7px;padding:9px 13px">📄 보장분석 PDF 올리기 (여러 개 가능)<input type="file" accept="application/pdf,.pdf,.html,.htm,text/html" multiple style="display:none" onchange="pdfPick(this.files);this.value=''"></label></div>
    <p class="small" style="margin:6px 0 0">회사 '간편보장분석' PDF 또는 고객관리에서 내보낸 PDF·HTML을 여러 개 한꺼번에 고르면 고객 명단과 보장분석이 함께 들어갑니다. PDF는 이 기기 안에서만 읽습니다.</p>
    <div id="crm-res" style="margin-top:8px"></div>
-   <p class="small" style="margin:6px 0 0">※ 납입 상태(미납·연체)는 고객관리 백업에 없어 '정상'으로 들어옵니다. 긴급(A) 분류가 필요하면 전산 데이터로 납입 상태를 함께 넣으세요. 가져온 내용은 이 기기에만 저장되고 서버로 보내지 않습니다.</p></div>`;
+   <p class="small" style="margin:6px 0 0">※ 납입 상태(미납·연체)는 고객관리 백업에 없어 '정상'으로 들어옵니다. 긴급(A) 분류가 필요하면 전산 데이터로 납입 상태를 함께 넣으세요. 가져온 내용은 이 기기에 저장됩니다(지점 보관 백업에는 단장만 열 수 있게 잠겨서 포함).</p></div>`;
 }
 (function(){
   const _vData=vData;
@@ -2425,6 +2425,195 @@ if(typeof SERVER!=="undefined"){
     return r;};}
 }
 /*ADDONMORE4_END*/
+/*ADDONVAULT_START*/
+/* ===== 지점 보관 백업 (단장 전용 자물쇠) — 서버판 전용 =====
+ * 직원 기기: 하루 한 번 [고객관리 기록 + 이관·수금 고객 자료]를 압축 → 무작위 열쇠로 AES-GCM 암호화 → 그 열쇠를 단장 공개 열쇠(RSA-OAEP)로 잠가 서버에 올림.
+ * 단장: '백업 비밀번호'로 비밀 열쇠를 풀어, 직원별 백업을 고객관리 [백업 → 복원] / 이관·수금 고객 [백업 불러오기]용 파일로 내려받음.
+ * 서버에는 잠긴 덩어리만 저장. PDF 원본·사진·녹음 파일 본체는 넣지 않음(목록만). */
+const VLT = { iter: 310000, priv: null, st: null };
+const vB64 = (u) => { const a = new Uint8Array(u); let s = ""; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); };
+const vUb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function vGzip(str) { return new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()); }
+async function vGunzip(u8) { return await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"))).text(); }
+async function vPassKey(pass, salt, iter) {
+  const k0 = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" }, k0, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+const vOn = () => typeof sbFetch === "function" && typeof ME !== "undefined" && ME && window.crypto && crypto.subtle && typeof CompressionStream === "function";
+
+// 고객관리(사번 저장소) 기록 전체 — PDF·첨부 본체 제외
+async function vCrmDump() {
+  const name = typeof crmDbName === "function" ? crmDbName() : null;
+  if (!name || !window.indexedDB) return null;
+  try { if (indexedDB.databases) { const l = await indexedDB.databases(); if (!l.some((d) => d.name === name)) return null; } } catch (e) {}
+  const db = await new Promise((res) => { const r = indexedDB.open(name); r.onupgradeneeded = () => { try { r.transaction.abort(); } catch (e) {} };
+    r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null); });
+  if (!db) return null;
+  try {
+    const want = ["customers", "analyses", "contacts", "consults", "claims", "attachments"].filter((n) => db.objectStoreNames.contains(n));
+    if (!want.includes("customers")) return null;
+    const tx = db.transaction(want, "readonly");
+    const got = await Promise.all(want.map((n) => new Promise((res, rej) => { const q = tx.objectStore(n).getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); })));
+    const o = { app: "insurance-crm", version: 2, exported_at: new Date().toISOString(), customers: [], analyses: [], contacts: [], consults: [], claims: [] };
+    want.forEach((n, i) => { if (n === "attachments") o.attachment_list = got[i].map(({ blob, ...m }) => m); else o[n] = got[i]; });
+    return o;
+  } finally { db.close(); }
+}
+
+async function vaultBackup(manual) {
+  if (!vOn()) return;
+  const LK = "fcapp.vault." + ME.id;
+  if (!manual) { let last = 0; try { last = +localStorage.getItem(LK) || 0; } catch (e) {} if (Date.now() - last < 20 * 3600e3) return; }
+  try {
+    const pr = await sbFetch("/rest/v1/rpc/vault_pub", { method: "POST", body: "{}" });
+    if (!pr.ok) { VLT.st = { err: pr.status === 404 ? "서버 설정 전" : "서버 연결 오류" }; if (manual) toast("지점 보관 백업: " + VLT.st.err); return; }
+    const jwk = await pr.json();
+    if (!jwk) { VLT.st = { err: "단장님이 아직 백업 비밀번호를 정하지 않았습니다" }; if (manual) toast(VLT.st.err); return; }
+    const crm = await vCrmDump(), nC = (S.customers || []).length, nCrm = crm ? crm.customers.length : 0;
+    if (!nC && !nCrm) { VLT.st = { err: "올릴 고객 자료가 없습니다" }; if (manual) toast(VLT.st.err); return; }
+    const snap = { v: 1, emp: ME.emp_no, name: ME.name || "", team: ME.team || "", at: new Date().toISOString(), fc: S, crm };
+    const pub = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: jwk.alg, ext: true }, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, await vGzip(JSON.stringify(snap)));
+    const wk = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, pub, await crypto.subtle.exportKey("raw", key));
+    const row = { fc_id: ME.id, key_id: jwk.kid || "", wrapped_key: vB64(wk), iv: vB64(iv), data: vB64(ct), bytes: ct.byteLength, n_customers: nC, n_crm: nCrm };
+    const r = await sbFetch("/rest/v1/crm_vault", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(row) });
+    if (r.ok) { try { localStorage.setItem(LK, String(Date.now())); } catch (e) {} VLT.st = { ok: new Date(), nC, nCrm, bytes: ct.byteLength }; if (manual) toast("지점 보관 백업을 올렸습니다"); }
+    else {
+      const t = await r.text();
+      if (/too soon/.test(t)) { try { localStorage.setItem(LK, String(Date.now())); } catch (e) {} VLT.st = { soon: 1 }; if (manual) toast("최근 6시간 안에 이미 백업되어 있습니다"); }
+      else { VLT.st = { err: "올리지 못했습니다" }; if (manual) toast("지점 보관 백업을 올리지 못했습니다"); }
+    }
+  } catch (e) { VLT.st = { err: "백업 중 오류" }; if (manual) toast("지점 보관 백업 중 오류가 났습니다"); }
+  finally { if (page === "data") render(); }
+}
+function vaultCard() {
+  let last = 0; try { last = +localStorage.getItem("fcapp.vault." + ME.id) || 0; } catch (e) {}
+  const st = VLT.st, when = last ? new Date(last).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "아직 없음";
+  return `<div class="card" id="vault-card" style="border-left:4px solid #2f5597"><b>🔒 지점 보관 백업</b> <span class="small">· 마지막: ${esc(when)}${st && st.err ? ` · <span style="color:#c62828">${esc(st.err)}</span>` : ""}</span>
+    <p class="small" style="margin:6px 0">내 고객 자료(고객관리 기록 + 이 프로그램 자료)를 하루 한 번 자동으로 <b>단장님만 열 수 있게 잠가서</b> 지점에 보관합니다. 기기를 잃어버리거나 바꿔도 자료를 되찾을 수 있습니다. 서버와 다른 직원은 내용을 볼 수 없습니다. (PDF 원본·사진·녹음 파일은 제외)</p>
+    <button class="b" onclick="vaultBackup(true)">지금 백업</button></div>`;
+}
+(function () {
+  const _vD = VIEWS.data;
+  VIEWS.data = function () { _vD(); if (!vOn()) return; const box = document.createElement("div"); box.innerHTML = vaultCard(); const m = $("#main"); const h = m.querySelector("h2"); h ? h.insertAdjacentElement("afterend", box.firstElementChild) : m.prepend(box.firstElementChild); };
+  if (typeof enter === "function") { const _ev = enter; enter = async function () { const r = await _ev.apply(this, arguments);
+    if (ME && ME.role === "admin" && !PAGES.some((p) => p[0] === "vault")) { const i = PAGES.findIndex((p) => p[0] === "weekly"); PAGES.splice(i >= 0 ? i + 1 : PAGES.length, 0, ["vault", "자료 보관"]); nav(); }
+    setTimeout(() => vaultBackup(false), 8000); return r; }; }
+})();
+
+/* ---- 단장 화면: 자료 보관 ---- */
+async function vaultKeyRow() { const r = await sbFetch("/rest/v1/vault_key?select=*&id=eq.1"); if (!r.ok) return { err: r.status }; return { row: (await r.json())[0] || null }; }
+async function vaultMakeKey(pass) {
+  const kp = await crypto.subtle.generateKey({ name: "RSA-OAEP", modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"]);
+  const jwk = await crypto.subtle.exportKey("jwk", kp.publicKey); jwk.kid = "k" + Date.now().toString(36);
+  const pk = await crypto.subtle.exportKey("pkcs8", kp.privateKey);
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const wrapped = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await vPassKey(pass, salt, VLT.iter), pk);
+  return { id: 1, public_jwk: { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: jwk.alg, kid: jwk.kid }, wrapped_private: vB64(wrapped), salt: vB64(salt), iv: vB64(iv), iter: VLT.iter, updated_at: new Date().toISOString() };
+}
+async function vaultUnwrap(row, pass) {
+  const pk = await crypto.subtle.decrypt({ name: "AES-GCM", iv: vUb64(row.iv) }, await vPassKey(pass, vUb64(row.salt), row.iter || VLT.iter), vUb64(row.wrapped_private));
+  return { pk, key: await crypto.subtle.importKey("pkcs8", pk, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]) };
+}
+const vPassOk = (a, b) => (a.length < 10 ? "백업 비밀번호는 10자 이상으로 정하세요" : a !== b ? "두 비밀번호가 서로 다릅니다" : /^admin\d*$/i.test(a) ? "admin 형태는 쓸 수 없습니다" : "");
+async function vaultSetup() {
+  const a = $("#vk-a").value, b = $("#vk-b").value, er = vPassOk(a, b);
+  if (er) return toast(er);
+  if (!$("#vk-ok").checked) return toast("'잊으면 아무도 열 수 없다'에 체크해 주세요");
+  const row = await vaultMakeKey(a);
+  const r = await sbFetch("/rest/v1/vault_key?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(row) });
+  if (!r.ok) return toast("저장하지 못했습니다 (서버 설정 확인)");
+  VLT.priv = (await vaultUnwrap(row, a)).key; toast("백업 비밀번호를 정했습니다. 오늘부터 직원 기기가 백업을 올립니다"); render();
+}
+async function vaultOpen() {
+  const p = $("#vk-pass").value; if (!p) return toast("백업 비밀번호를 넣으세요");
+  const k = await vaultKeyRow(); if (!k.row) return toast("열쇠 정보를 읽지 못했습니다");
+  try { VLT.priv = (await vaultUnwrap(k.row, p)).key; toast("열었습니다. 이 화면을 떠나면 다시 잠깁니다"); render(); }
+  catch (e) { toast("백업 비밀번호가 맞지 않습니다"); }
+}
+async function vaultChangePass() {
+  const o = $("#vc-old").value, a = $("#vc-a").value, b = $("#vc-b").value, er = vPassOk(a, b); if (er) return toast(er);
+  const k = await vaultKeyRow(); let pk;
+  try { pk = (await vaultUnwrap(k.row, o)).pk; } catch (e) { return toast("지금 백업 비밀번호가 맞지 않습니다"); }
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const wrapped = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await vPassKey(a, salt, VLT.iter), pk);
+  const r = await sbFetch("/rest/v1/vault_key?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ wrapped_private: vB64(wrapped), salt: vB64(salt), iv: vB64(iv), iter: VLT.iter, updated_at: new Date().toISOString() }) });
+  toast(r.ok ? "백업 비밀번호를 바꿨습니다 (이전 백업도 새 비밀번호로 열립니다)" : "바꾸지 못했습니다");
+}
+async function vaultRemake() {
+  if (!confirm("백업 비밀번호를 잊었을 때만 쓰세요.\n\n새 자물쇠를 만들면, 지금까지 보관된 백업은 아무도 열 수 없게 됩니다.\n앞으로 올라오는 백업부터 새 비밀번호로 열립니다.\n\n계속할까요?")) return;
+  if (!confirm("정말 새로 만들까요? 되돌릴 수 없습니다.")) return;
+  const a = $("#vr-a").value, b = $("#vr-b").value, er = vPassOk(a, b); if (er) return toast(er);
+  const row = await vaultMakeKey(a);
+  const r = await sbFetch("/rest/v1/vault_key?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(row) });
+  if (!r.ok) return toast("만들지 못했습니다");
+  try { Object.keys(localStorage).filter((x) => x.startsWith("fcapp.vault.")).forEach((x) => localStorage.removeItem(x)); } catch (e) {}
+  VLT.priv = (await vaultUnwrap(row, a)).key; toast("새 자물쇠를 만들었습니다"); render();
+}
+function vSave(name, obj) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: "application/json" })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+async function vaultDownload(id) {
+  if (!VLT.priv) return toast("먼저 백업 비밀번호로 여세요");
+  const r = await sbFetch("/rest/v1/crm_vault?select=id,created_at,key_id,wrapped_key,iv,data&id=eq." + encodeURIComponent(id)); if (!r.ok) return toast("내려받지 못했습니다");
+  const row = (await r.json())[0]; if (!row) return toast("백업을 찾지 못했습니다");
+  let snap;
+  try {
+    const raw = await crypto.subtle.decrypt({ name: "RSA-OAEP" }, VLT.priv, vUb64(row.wrapped_key));
+    const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["decrypt"]);
+    snap = JSON.parse(await vGunzip(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: vUb64(row.iv) }, key, vUb64(row.data)))));
+  } catch (e) { return toast("이 백업은 열 수 없습니다 (이전 자물쇠로 잠긴 백업)"); }
+  const tag = `${snap.emp}_${(snap.name || "").replace(/[\\/:*?"<>|\s]/g, "")}_${String(row.created_at).slice(0, 10)}`;
+  let n = 0;
+  if (snap.crm && snap.crm.customers && snap.crm.customers.length) { vSave(`고객관리백업_${tag}.json`, snap.crm); n++; }
+  if (snap.fc && snap.fc.customers) { vSave(`이관수금고객백업_${tag}.json`, snap.fc); n++; }
+  toast(n ? `${n}개 파일을 내려받았습니다` : "백업 안에 고객 자료가 없습니다");
+}
+async function vVault() {
+  const m = $("#main");
+  if (!ME || ME.role !== "admin") { m.innerHTML = `<div class="card">단장 계정에서만 볼 수 있습니다.</div>`; return; }
+  m.innerHTML = `<h2>🔒 자료 보관 <span class="small">불러오는 중…</span></h2>`;
+  const k = await vaultKeyRow();
+  if (k.err) { m.innerHTML = `<h2>🔒 자료 보관</h2><div class="card">서버 설정(schema_10_지점보관백업.sql)이 아직 안 되어 있습니다. Supabase SQL Editor에서 한 번 실행해 주세요.</div>`; return; }
+  const intro = `<p class="small" style="margin:4px 0 10px">직원 기기가 하루 한 번 고객 자료(고객관리 기록 + 이관·수금 고객 자료)를 <b>단장님 백업 비밀번호로만 열리게 잠가서</b> 지점에 보관합니다. 서버(Supabase)·사이트 관리자도 내용을 볼 수 없습니다. 직원이 그만두면 여기서 그 직원의 백업을 내려받아 새 담당자의 고객관리 <b>[백업 → 복원]</b>과 이관·수금 고객 <b>[데이터 넣기 → 백업 불러오기]</b>로 넘기세요.</p>`;
+  if (!k.row) {
+    m.innerHTML = `<h2>🔒 자료 보관 — 백업 비밀번호 정하기</h2>${intro}<div class="card" style="max-width:560px">
+      <p style="color:#c62828;font-weight:bold;margin:0 0 6px">이 비밀번호를 잊으면 보관된 백업을 아무도 열 수 없습니다. 종이에 적어 안전한 곳에 보관하세요.</p>
+      <p class="small" style="margin:0 0 8px">로그인 비밀번호와 다르게, 10자 이상으로 정하세요.</p>
+      <label class="f">백업 비밀번호</label><input type="password" id="vk-a" style="width:100%" autocomplete="new-password">
+      <label class="f">한 번 더</label><input type="password" id="vk-b" style="width:100%" autocomplete="new-password">
+      <label style="display:block;margin:10px 0"><input type="checkbox" id="vk-ok"> 잊으면 아무도 열 수 없다는 것을 이해했습니다</label>
+      <button class="b pri" onclick="vaultSetup()">백업 비밀번호 정하기</button></div>`;
+    return;
+  }
+  const [vr, pr] = await Promise.all([sbFetch("/rest/v1/crm_vault?select=id,fc_id,created_at,key_id,bytes,n_customers,n_crm&order=created_at.desc&limit=3000"), sbFetch("/rest/v1/profiles?select=id,emp_no,name,team,active&limit=1000")]);
+  const rows = vr.ok ? await vr.json() : [], ps = pr.ok ? await pr.json() : [], kid = (k.row.public_jwk || {}).kid || "";
+  const by = {}; rows.forEach((x) => (by[x.fc_id] = by[x.fc_id] || []).push(x));
+  const dt = (s) => new Date(s).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const cmp = typeof empKey === "function" ? (a, b) => { const x = empKey(a), y = empKey(b); return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2]); } : (a, b) => String(a.emp_no).localeCompare(String(b.emp_no));
+  const list = ps.filter((p) => by[p.id] || p.active).sort(cmp);
+  const old = Date.now() - 3 * 864e5;
+  const tr = list.map((p) => { const v = by[p.id] || [], l = v[0];
+    const opts = v.map((x) => `<option value="${x.id}">${dt(x.created_at)} · 고객 ${x.n_customers}/${x.n_crm}${x.key_id && x.key_id !== kid ? " (이전 자물쇠)" : ""}</option>`).join("");
+    return `<tr${!p.active ? ' style="color:#888"' : ""}><td>${esc(p.emp_no)}</td><td>${esc(p.name || "")}${p.active ? "" : " <span class='small'>(정지)</span>"}</td><td>${esc(p.team || "")}</td>
+      <td${l && new Date(l.created_at) < old ? ' style="color:#c62828"' : ""}>${l ? dt(l.created_at) : "<span class='small'>없음</span>"}</td><td>${l ? `${l.n_customers} / ${l.n_crm}` : ""}</td>
+      <td>${v.length ? `<select id="vs-${p.id}">${opts}</select> <button class="b" onclick="vaultDownload(document.getElementById('vs-${p.id}').value)">내려받기</button>` : ""}</td></tr>`; }).join("");
+  m.innerHTML = `<h2>🔒 자료 보관</h2>${intro}
+    <div class="card">${VLT.priv ? `<b style="color:#2e7d32">✔ 열려 있음</b> <span class="small">— 이 화면을 떠나면 다시 잠깁니다.</span>` : `<b>백업 비밀번호로 열기</b> <input type="password" id="vk-pass" style="width:220px" autocomplete="off" onkeydown="if(event.key==='Enter')vaultOpen()"> <button class="b pri" onclick="vaultOpen()">열기</button> <span class="small">내려받으려면 먼저 여세요</span>`}</div>
+    <p class="small" style="margin:8px 0 4px">사용 중 직원 ${list.filter((p) => p.active).length}명 · 백업 있는 직원 ${Object.keys(by).length}명 · 고객 수는 '이관·수금 고객 / 고객관리' · 3일 넘게 백업이 없으면 빨간색(그 직원이 프로그램을 열지 않음)</p>
+    <div class="tw"><table><tr><th>사번</th><th>이름</th><th>팀</th><th>마지막 백업</th><th>고객 수</th><th>백업 고르기 · 내려받기</th></tr>${tr}</table></div>
+    <details class="card"><summary style="cursor:pointer"><b>백업 비밀번호 바꾸기</b></summary><div style="max-width:520px;margin-top:8px">
+      <label class="f">지금 백업 비밀번호</label><input type="password" id="vc-old" style="width:100%">
+      <label class="f">새 백업 비밀번호 (10자 이상)</label><input type="password" id="vc-a" style="width:100%"><label class="f">한 번 더</label><input type="password" id="vc-b" style="width:100%">
+      <button class="b pri" style="margin-top:8px" onclick="vaultChangePass()">바꾸기</button> <span class="small">이전 백업도 새 비밀번호로 열립니다.</span></div></details>
+    <details class="card"><summary style="cursor:pointer"><b>백업 비밀번호를 잊었을 때</b></summary><div style="max-width:520px;margin-top:8px">
+      <p class="small" style="color:#c62828">새 자물쇠를 만들면 지금까지의 백업은 아무도 열 수 없게 되고, 앞으로 올라오는 백업부터 새 비밀번호로 열립니다.</p>
+      <label class="f">새 백업 비밀번호 (10자 이상)</label><input type="password" id="vr-a" style="width:100%"><label class="f">한 번 더</label><input type="password" id="vr-b" style="width:100%">
+      <button class="b" style="margin-top:8px" onclick="vaultRemake()">새 자물쇠 만들기</button></div></details>`;
+}
+VIEWS.vault = vVault;
+(function () { const _go = go; go = function (p) { if (page === "vault" && p !== "vault") VLT.priv = null; return _go.apply(this, arguments); }; })();
+/*ADDONVAULT_END*/
 boot();
 </script>
 </body>
