@@ -303,7 +303,7 @@ function openLog(i){
    <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="b" onclick="closeModal()">취소</button><button class="b pri" onclick="saveLog(${i})">저장</button></div>`;
   $("#modal").style.display="flex";
 }
-function closeModal(){ $("#modal").style.display="none"; }
+function closeModal(){ if(typeof PW_FORCE!=="undefined"&&PW_FORCE)return; $("#modal").style.display="none"; }
 function saveLog(i){
   const c=S.customers[i];
   addLog({name:c.name,date:$("#lg-date").value||fmt(today()),method:$("#lg-m").value,result:$("#lg-r").value,link:$("#lg-l").value,
@@ -817,6 +817,7 @@ $("#loginForm").addEventListener("submit",async ev=>{
   b.disabled=true;b.textContent="확인 중…";$("#lg-err").textContent="";
   try{
     sessSave(await sbAuth("password",{email:emp+EMAIL_DOMAIN,password:pw}));
+    try{INIT_PW.test(pw)?localStorage.setItem("fcapp.pwforce",emp):localStorage.removeItem("fcapp.pwforce");}catch(e){}
     if(await loadMe()){$("#login").style.display="none";$("#lg-pw").value="";await enter();}
   }catch(err){$("#lg-err").textContent=(err.status===400||err.status===401)?"사번 또는 비밀번호가 맞지 않습니다.":"서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.";}
   b.disabled=false;b.textContent="로그인";
@@ -829,19 +830,25 @@ async function loadMe(){
   if(!me.active){sessSave(null);$("#lg-err").textContent="정지된 계정입니다. 관리자에게 문의하세요.";return false;}
   ME=me; try{localStorage.setItem("fcapp.me",JSON.stringify(me));}catch(e){} return true;
 }
-function openPw(){
-  $("#modalBox").innerHTML=`<h2>🔑 비밀번호 변경</h2><p class="hint">처음 받은 임시 비밀번호는 꼭 바꿔서 사용하세요. (8자 이상)</p>
+// 초기 비밀번호(admin, admin1~admin100)로 들어오면 새 비밀번호로 바꾸기 전에는 쓸 수 없게
+const INIT_PW=/^admin\d{0,3}$/i;
+let PW_FORCE=false;
+function openPw(force){
+  PW_FORCE=!!force;
+  $("#modalBox").innerHTML=`<h2>🔑 비밀번호 변경</h2>${force?`<p style="color:#c62828;font-weight:bold;margin:0 0 6px">초기 비밀번호로 로그인했습니다. 새 비밀번호로 바꿔야 사용할 수 있습니다.</p>`:""}<p class="hint">처음 받은 임시 비밀번호는 꼭 바꿔서 사용하세요. (8자 이상, admin으로 시작하는 번호 형태는 안 됨)</p>
    <label class="f">새 비밀번호</label><input type="password" id="pw-a" style="width:100%" autocomplete="new-password">
    <label class="f">새 비밀번호 확인</label><input type="password" id="pw-b" style="width:100%" autocomplete="new-password">
-   <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="b" onclick="closeModal()">취소</button><button class="b pri" onclick="changePw()">변경</button></div>`;
+   <div class="row" style="margin-top:14px;justify-content:flex-end">${force?`<button class="b" onclick="PW_FORCE=false;closeModal();logoutNow()">로그아웃</button>`:`<button class="b" onclick="closeModal()">취소</button>`}<button class="b pri" onclick="changePw()">변경</button></div>`;
   $("#modal").style.display="flex";
 }
+function logoutNow(){sessSave(null);try{localStorage.removeItem("fcapp.me");}catch(e){}location.reload();}
 async function changePw(){
   const a=$("#pw-a").value, b=$("#pw-b").value;
   if(a.length<8){toast("비밀번호는 8자 이상이어야 합니다");return;}
+  if(INIT_PW.test(a)){toast("초기 비밀번호와 같은 형태는 쓸 수 없습니다");return;}
   if(a!==b){toast("두 비밀번호가 서로 다릅니다");return;}
   try{const r=await sbFetch("/auth/v1/user",{method:"PUT",body:JSON.stringify({password:a})});
-    if(r.ok){closeModal();toast("비밀번호를 변경했습니다. 다음 로그인부터 새 비밀번호를 쓰세요");}
+    if(r.ok){PW_FORCE=false;try{localStorage.removeItem("fcapp.pwforce");}catch(e){}closeModal();toast("비밀번호를 변경했습니다. 다음 로그인부터 새 비밀번호를 쓰세요");}
     else{const j=await r.json().catch(()=>({}));toast(/same|different/i.test(j.msg||j.message||"")?"이전과 다른 비밀번호를 입력하세요":"변경하지 못했습니다. 다시 로그인한 뒤 시도하세요");}
   }catch(e){toast("서버에 연결할 수 없습니다");}
 }
@@ -866,6 +873,7 @@ async function enter(){
   $("#who").textContent=`${ME.name||ME.emp_no}${ME.team?" · "+ME.team:""}${ME.role==="admin"?" (단장)":ME.role==="manager"?" (팀장)":""}`;
   $("#logoutBtn").style.display=""; $("#pwBtn").style.display="";
   page=ME.role==="fc"?"today":"admin"; nav(); render();
+  try{if(localStorage.getItem("fcapp.pwforce")===ME.emp_no)openPw(true);}catch(e){}
   await syncAll();
 }
 /* --- 동기화 --- */
